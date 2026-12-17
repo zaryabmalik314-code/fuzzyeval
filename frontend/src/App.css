@@ -101,7 +101,7 @@ legend b { color: var(--slot); font-weight: 600; }
 .scale { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; }
 .scale label { position: relative; }
 .scale input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
-.scale span { display: grid; place-items: center; height: 38px; background: var(--raised); border: 1px solid transparent; border-radius: 8px; font-weight: 600; transition: background .15s; }
+.scale span { display: grid; place-items: center; height: 38px; background: var(--raised); border: 1px solid transparent; border-radius: 8px; font-weight: 600; }
 .scale .on span { background: color-mix(in srgb, var(--slot) 26%, var(--raised)); }
 .scale label:hover span { border-color: var(--slot); }
 .scale .on input:checked + span { background: var(--slot); color: #071021; box-shadow: 0 0 20px color-mix(in srgb, var(--slot) 45%, transparent); }

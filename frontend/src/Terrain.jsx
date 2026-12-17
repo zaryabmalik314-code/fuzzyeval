@@ -18,8 +18,9 @@ const ridgeZ = (i) => (i - (COUNT - 1) / 2) * SPACING;
 // l, m, u and height for every criterion, flattened so they can be eased together.
 const toParams = (ratings, weights) =>
   ratings.flatMap((r, i) => {
-    const t = ratingToTfn(r);
-    return [t.l, t.m, t.u, weights[i] / 5];
+    // Unscored criteria stay flat.
+    const t = ratingToTfn(r ?? 3);
+    return [t.l, t.m, t.u, r ? weights[i] / 5 : 0];
   });
 
 function makeSurface(color) {

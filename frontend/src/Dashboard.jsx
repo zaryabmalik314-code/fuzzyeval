@@ -23,11 +23,11 @@ export function Answers({ models }) {
   );
 }
 
-export default function Dashboard({ models, ratings, weights, results, touched, isSample, onRate, onWeight }) {
+export default function Dashboard({ models, ratings, weights, results, isSample, onRate, onWeight }) {
   const [a, b] = models;
   return (
     <div className="dash">
-      <Overview {...{ models, ratings, weights, results, touched, isSample }} />
+      <Overview {...{ models, ratings, weights, results, isSample }} />
       <Scoring {...{ models, ratings, weights, onRate, onWeight }} />
       <Answers models={models} />
       {results && (
@@ -44,14 +44,20 @@ export default function Dashboard({ models, ratings, weights, results, touched, 
   );
 }
 
-function Overview({ models, ratings, weights, results, touched, isSample }) {
+function Overview({ models, ratings, weights, results, isSample }) {
   const [a, b] = models;
   const gap = results ? results.scores[a.key].cc - results.scores[b.key].cc : 0;
   const size = Math.abs(gap);
 
-  let title = "Score the answers to begin";
-  let detail = "Both start at Fair on every criterion. The surface and the ranking update as you score.";
-  if (touched && results) {
+  const left = models.flatMap((m) => ratings[m.key]).filter((r) => r === null).length;
+
+  let title = "Now score the answers";
+  let detail = "Read both, then rate each one from 1 to 5 on the four criteria. The ranking appears when all 8 are scored.";
+  if (left > 0 && left < 8) {
+    title = `${left} ${left === 1 ? "score" : "scores"} to go`;
+    detail = "The ranking appears when all 8 are scored.";
+  }
+  if (results) {
     if (size < 0.00005) {
       title = "Dead level";
       detail = "Both answers are equally close to the ideal.";
@@ -108,7 +114,7 @@ function Scoring({ models, ratings, weights, onRate, onWeight }) {
             const value = ratings[m.key][i];
             return (
               <fieldset key={m.key} className={`slot-${m.slot}`}>
-                <legend><span>{m.name}</span><b>{LABELS[value]}</b></legend>
+                <legend><span>{m.name}</span><b>{LABELS[value] || "Not scored"}</b></legend>
                 <div className="scale">
                   {SCORES.map((v) => (
                     <label key={v} className={v <= value ? "on" : ""}>

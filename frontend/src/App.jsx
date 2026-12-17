@@ -49,16 +49,15 @@ export default function App() {
   const [error, setError] = useState(null);
   const [ratings, setRatings] = useState({});
   const [weights, setWeights] = useState([5, 4, 3, 3]);
-  const [touched, setTouched] = useState(false);
   const [results, setResults] = useState(null);
   const keysRef = useRef(null);
 
   useEffect(() => { localStorage.setItem("groq_key", groqKey); }, [groqKey]);
   useEffect(() => { localStorage.setItem("gemini_key", geminiKey); }, [geminiKey]);
 
-  // Re-rank on every change, dropping replies that arrive out of date.
+  // Re-rank on every change once everything is scored, dropping replies that arrive out of date.
   useEffect(() => {
-    if (models.length < 2) return;
+    if (models.length < 2 || models.some((m) => ratings[m.key].includes(null))) return;
     const request = new AbortController();
     const timer = setTimeout(() => {
       post("/evaluate", { ratings, criteria_weights: weights, criteria_names: CRITERIA.map((c) => c.name) }, request.signal)
@@ -75,9 +74,8 @@ export default function App() {
       text: r.response_text,
       slot: r.provider === "gemini" || r.model_id === "sample-b" ? "b" : "a",
     }));
-    setRatings(Object.fromEntries(next.map((m) => [m.key, [3, 3, 3, 3]])));
+    setRatings(Object.fromEntries(next.map((m) => [m.key, [null, null, null, null]])));
     setResults(null);
-    setTouched(false);
     setIsSample(sample);
     setModels(next);
     window.scrollTo(0, 0);
@@ -117,11 +115,9 @@ export default function App() {
     window.scrollTo(0, 0);
   };
   const rate = (key, i, v) => {
-    setTouched(true);
     setRatings((p) => ({ ...p, [key]: p[key].map((x, j) => (j === i ? v : x)) }));
   };
   const weigh = (i, v) => {
-    setTouched(true);
     setWeights((p) => p.map((x, j) => (j === i ? v : x)));
   };
 
@@ -177,7 +173,7 @@ export default function App() {
         )}
 
         {models.length === 2 && (
-          <Dashboard {...{ models, ratings, weights, results, touched, isSample }} onRate={rate} onWeight={weigh} />
+          <Dashboard {...{ models, ratings, weights, results, isSample }} onRate={rate} onWeight={weigh} />
         )}
       </main>
 

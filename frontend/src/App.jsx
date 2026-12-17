@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Check, LoaderCircle, TriangleAlert, X } from "lucide-react";
-import FuzzyPlot, { ratingToTfn } from "./FuzzyPlot";
+import { KeyRound, LoaderCircle, TriangleAlert, X } from "lucide-react";
+import FuzzyPlot from "./FuzzyPlot";
+import { liveScore } from "./fuzzy";
 import { SAMPLE_PROMPT, SAMPLE_RESPONSES } from "./sample";
 import "./App.css";
 
@@ -69,6 +70,7 @@ function App() {
   const [results, setResults] = useState(null);
 
   const mainRef = useRef(null);
+  const keysRef = useRef(null);
   const firstRender = useRef(true);
 
   useEffect(() => { localStorage.setItem("groq_key", groqKey); }, [groqKey]);
@@ -91,6 +93,20 @@ function App() {
     return r ? displayName(r) : modelName;
   };
 
+  // Where the red and blue halves meet, as a percentage from the left.
+  const seam = (() => {
+    if (responses.length === 1) return slotOf(responses[0].model_name) === "a" ? 88 : 12;
+    if (step === "evaluate") {
+      const [a, b] = responses.map((r) => liveScore(ratings[r.model_name], weights));
+      return 50 + (a - b) * 45;
+    }
+    if (step === "results" && results) {
+      if (!results.explanation.separability?.cc_difference) return 50;
+      return slotOf(results.ranking[0]) === "a" ? 93 : 7;
+    }
+    return 50;
+  })();
+
   const openResponses = (list) => {
     setResponses(list);
     setRatings(Object.fromEntries(list.map((r) => [r.model_name, [3, 3, 3, 3]])));
@@ -101,7 +117,7 @@ function App() {
   const handleQuery = async (e) => {
     e.preventDefault();
     if (!prompt.trim()) { setError("Write a prompt first."); return; }
-    if (!groqKey || !geminiKey) { setError("Add both API keys first, or try the example to see how it works."); return; }
+    if (!groqKey || !geminiKey) { keysRef.current.showModal(); return; }
     setLoading(true); setError(null);
     try {
       const res = await fetch(`${API}/query`, {
@@ -163,16 +179,19 @@ function App() {
   };
 
   return (
-    <div className="app">
+    <div className="app" style={{ "--seam": `${seam}%` }}>
+      <div className="arena" aria-hidden="true"><i className="side-a" /><i className="seam" /><i className="side-b" /></div>
+
       <header className="header">
-        <span className="brand"><img src="/favicon.svg" alt="" width="30" height="30" />FuzzyEval</span>
+        <span className="brand">FuzzyEval</span>
         <ol className="steps" aria-label="Progress">
           {STEPS.map((s, i) => (
-            <li key={s.id} className={i < stepIndex ? "done" : ""} aria-current={i === stepIndex ? "step" : undefined}>
-              {i < stepIndex && <Check size={16} strokeWidth={3} aria-label="Done" />}{s.name}
-            </li>
+            <li key={s.id} aria-current={i === stepIndex ? "step" : undefined}>{s.name}</li>
           ))}
         </ol>
+        <button type="button" className="keys-button" onClick={() => keysRef.current.showModal()}>
+          <KeyRound size={18} aria-hidden="true" />API keys
+        </button>
       </header>
 
       {error && (
@@ -183,44 +202,24 @@ function App() {
         </div>
       )}
 
-      <main ref={mainRef} tabIndex={-1}>
+      <main ref={mainRef} tabIndex={-1} className={`step-${step}`}>
         {step === "input" && (
           <>
-            <section className="intro">
-              <div>
-                <h1>Two AI answers. Find out which is better.</h1>
-                <p className="lead">
-                  Send one prompt to Groq and Gemini and rate what comes back. Ratings like “good” are
-                  fuzzy, so each one counts as a range instead of a single point.
-                </p>
-              </div>
-              <FuzzyPlot large label="Two overlapping ratings on a scale from very poor to very good"
-                series={[{ slot: "a", tfn: ratingToTfn(3) }, { slot: "b", tfn: ratingToTfn(4) }]} />
-            </section>
-
-            <form className="ask" onSubmit={handleQuery}>
-              <label className="field">
-                <span>Your prompt</span>
-                <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={4} maxLength={5000}
-                  placeholder="Explain quantum computing in simple terms" />
-              </label>
-
-              <div className="pair">
-                <ModelFields slot="a" provider="Groq" placeholder="gsk_..." models={GROQ_MODELS}
-                  model={groqModel} onModel={setGroqModel} apiKey={groqKey} onKey={setGroqKey} />
-                <ModelFields slot="b" provider="Gemini" placeholder="AI..." models={GEMINI_MODELS}
-                  model={geminiModel} onModel={setGeminiModel} apiKey={geminiKey} onKey={setGeminiKey} />
-              </div>
-              <p className="note">
-                Keys are saved in this browser. They pass through this app’s server to Groq and Google when you send a prompt.
-              </p>
-
+            <div className="faceoff">
+              <Fighter slot="a" maker="Groq" models={GROQ_MODELS} model={groqModel} onModel={setGroqModel} />
+              <span className="vs" aria-hidden="true">vs</span>
+              <Fighter slot="b" maker="Google" models={GEMINI_MODELS} model={geminiModel} onModel={setGeminiModel} />
+            </div>
+            <form className="sheet ask" onSubmit={handleQuery}>
+              <h1><label htmlFor="prompt">Give them the same question</label></h1>
+              <textarea id="prompt" value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={3} maxLength={5000}
+                placeholder="Explain quantum computing in simple terms" />
               <div className="actions">
-                <button type="submit" className="btn primary" disabled={loading}>
+                <button type="button" className="link" onClick={openSample} disabled={loading}>Try an example without keys</button>
+                <button type="submit" className="btn" disabled={loading}>
                   {loading && <LoaderCircle className="spin" size={20} aria-hidden="true" />}
-                  {loading ? "Waiting for both answers" : "Get both answers"}
+                  {loading ? "Waiting for both answers" : "Start the match"}
                 </button>
-                <button type="button" className="btn" onClick={openSample} disabled={loading}>Try an example without keys</button>
               </div>
             </form>
           </>
@@ -228,83 +227,72 @@ function App() {
 
         {step === "responses" && (
           <>
-            <h1>{responses.length > 1 ? "Read both answers" : "Only one answer came back"}</h1>
-            <p className="prompt-echo">{prompt}</p>
-            {isSample && <p className="note">These are sample answers written for this example, not real model output.</p>}
-            <div className="pair answers">
-              {responses.map((r) => (
-                <article key={r.model_name} className={`answer slot-${slotOf(r.model_name)}`}>
-                  <h2>{displayName(r)}</h2>
-                  <Answer text={r.response_text} />
-                </article>
-              ))}
+            <div className="title">
+              <h1>{responses.length > 1 ? "Read both answers" : "Only one answer came back"}</h1>
+              <p>{prompt}</p>
+              {isSample && <p className="small">These are sample answers written for this example, not real model output.</p>}
+              {responses.length < 2 && <p className="small">Ranking needs two answers. Start over to fix the one that failed.</p>}
             </div>
-            {responses.length < 2 && <p className="note">Ranking needs two answers. Start over to fix the one that failed.</p>}
-            <div className="actions">
-              {responses.length > 1 && <button type="button" className="btn primary" onClick={() => goTo("evaluate")}>Rate these answers</button>}
-              <button type="button" className="btn" onClick={reset}>Start over</button>
+            <AnswerPair responses={responses} slotOf={slotOf} />
+            <div className="actions dock">
+              <button type="button" className="btn ghost" onClick={reset}>Start over</button>
+              {responses.length > 1 && <button type="button" className="btn" onClick={() => goTo("evaluate")}>Rate these answers</button>}
             </div>
           </>
         )}
 
         {step === "evaluate" && (
           <>
-            <h1>Rate both answers</h1>
-            <p className="lead">Score each answer from 1, very poor, to 5, very good. Raise the importance of whatever matters most to you.</p>
+            <div className="title">
+              <h1>Who did it better?</h1>
+              <p>Score each answer from 1, very poor, to 5, very good. The better side takes more of the screen.</p>
+            </div>
 
-            <details className="reread">
-              <summary>Read the answers again</summary>
-              <div className="pair answers">
-                {responses.map((r) => (
-                  <article key={r.model_name} className={`answer slot-${slotOf(r.model_name)}`}>
-                    <h2>{displayName(r)}</h2>
-                    <Answer text={r.response_text} />
-                  </article>
-                ))}
+            <div className="sheet card">
+              <div className="card-names" aria-hidden="true">
+                {responses.map((r) => <span key={r.model_name} className={`slot-${slotOf(r.model_name)}`}>{displayName(r)}</span>)}
               </div>
-            </details>
-
-            <div className="criteria">
               {CRITERIA.map((c, idx) => (
-                <section key={c.name} className="criterion">
-                  <div className="criterion-about">
+                <section key={c.name} className="round">
+                  <div className="round-about">
                     <h2>{c.name}</h2>
                     <p>{c.desc}</p>
-                    <label className="importance">
+                    <label>
                       <span>Importance <b>{weights[idx]} of 5</b></span>
                       <input type="range" min={1} max={5} value={weights[idx]}
                         onChange={(e) => updateWeight(idx, parseInt(e.target.value))} />
                     </label>
                   </div>
-                  <div className="criterion-ratings">
-                    {responses.map((r) => (
-                      <fieldset key={r.model_name} className={`rating slot-${slotOf(r.model_name)}`}>
-                        <legend>{displayName(r)} <span>{LABELS[ratings[r.model_name][idx]]}</span></legend>
-                        <div className="scale">
-                          {[1, 2, 3, 4, 5].map((v) => (
-                            <label key={v}>
-                              <input type="radio" name={`${c.name}-${r.model_name}`} checked={ratings[r.model_name][idx] === v}
-                                onChange={() => updateRating(r.model_name, idx, v)} aria-label={`${v}, ${LABELS[v]}`} />
-                              <span>{v}</span>
-                            </label>
-                          ))}
-                        </div>
-                      </fieldset>
-                    ))}
-                  </div>
-                  <FuzzyPlot
-                    label={responses.map((r) => `${displayName(r)}: ${LABELS[ratings[r.model_name][idx]]}`).join(". ")}
-                    series={responses.map((r) => ({ slot: slotOf(r.model_name), tfn: ratingToTfn(ratings[r.model_name][idx]) }))} />
+                  {responses.map((r) => (
+                    <fieldset key={r.model_name} className={`rating slot-${slotOf(r.model_name)}`}>
+                      <legend>{displayName(r)} <span>{LABELS[ratings[r.model_name][idx]]}</span></legend>
+                      <div className="scale">
+                        {[1, 2, 3, 4, 5].map((v) => (
+                          <label key={v}>
+                            <input type="radio" name={`${c.name}-${r.model_name}`} checked={ratings[r.model_name][idx] === v}
+                              onChange={() => updateRating(r.model_name, idx, v)} aria-label={`${v}, ${LABELS[v]}`} />
+                            <span>{v}</span>
+                          </label>
+                        ))}
+                      </div>
+                      <p aria-hidden="true">{LABELS[ratings[r.model_name][idx]]}</p>
+                    </fieldset>
+                  ))}
                 </section>
               ))}
             </div>
 
-            <div className="actions">
-              <button type="button" className="btn primary" onClick={handleEvaluate} disabled={loading}>
+            <details className="reread">
+              <summary>Read the answers again</summary>
+              <AnswerPair responses={responses} slotOf={slotOf} />
+            </details>
+
+            <div className="actions dock">
+              <button type="button" className="btn ghost" onClick={() => goTo("responses")}>Back</button>
+              <button type="button" className="btn" onClick={handleEvaluate} disabled={loading}>
                 {loading && <LoaderCircle className="spin" size={20} aria-hidden="true" />}
-                {loading ? "Ranking" : "Rank the answers"}
+                {loading ? "Ranking" : "Call the winner"}
               </button>
-              <button type="button" className="btn" onClick={() => goTo("responses")}>Back to the answers</button>
             </div>
           </>
         )}
@@ -318,26 +306,50 @@ function App() {
       <footer className="footer">
         Ranked with fuzzy TOPSIS, adapted from Chen (2000), using triangular fuzzy numbers with a spread of 0.25.
       </footer>
+
+      <dialog ref={keysRef} className="keys" aria-labelledby="keys-title">
+        <form method="dialog">
+          <h2 id="keys-title">Add your API keys</h2>
+          <p>You need both to run a match. They’re saved in this browser and pass through this app’s server to Groq and Google when you send a question.</p>
+          <label className="slot-a"><span>Groq key</span>
+            <input type="password" value={groqKey} onChange={(e) => setGroqKey(e.target.value)} placeholder="gsk_..." autoComplete="off" /></label>
+          <label className="slot-b"><span>Gemini key</span>
+            <input type="password" value={geminiKey} onChange={(e) => setGeminiKey(e.target.value)} placeholder="AI..." autoComplete="off" /></label>
+          <button className="btn">Done</button>
+        </form>
+      </dialog>
     </div>
   );
 }
 
-function ModelFields({ slot, provider, placeholder, models, model, onModel, apiKey, onKey }) {
+// Breaks "Gemini 3.8 Flash" after the first word so names fill their half.
+function BigName({ name }) {
+  const [first, ...rest] = name.split(" ");
+  return <>{first} <br />{rest.join(" ")}</>;
+}
+
+function Fighter({ slot, maker, models, model, onModel }) {
   return (
-    <fieldset className={`model slot-${slot}`}>
-      <legend>{provider}</legend>
-      <label className="field">
-        <span>Model</span>
-        <select value={model} onChange={(e) => onModel(e.target.value)}>
-          {models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
-        </select>
-      </label>
-      <label className="field">
-        <span>API key</span>
-        <input type="password" value={apiKey} onChange={(e) => onKey(e.target.value)} placeholder={placeholder}
-          autoComplete="off" spellCheck={false} />
-      </label>
-    </fieldset>
+    <div className={`fighter fighter-${slot}`}>
+      <span className="maker">{maker}</span>
+      <strong><BigName name={models.find((m) => m.id === model).name} /></strong>
+      <select value={model} onChange={(e) => onModel(e.target.value)} aria-label={`${maker} model`}>
+        {models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+      </select>
+    </div>
+  );
+}
+
+function AnswerPair({ responses, slotOf }) {
+  return (
+    <div className="pair">
+      {responses.map((r) => (
+        <article key={r.model_name} className={`sheet answer slot-${slotOf(r.model_name)}`}>
+          <h2>{displayName(r)}</h2>
+          <Answer text={r.response_text} />
+        </article>
+      ))}
+    </div>
   );
 }
 
@@ -360,24 +372,27 @@ function Results({ results, nameOf, slotOf, isSample, onRerate, onReset }) {
 
   return (
     <>
-      <h1 className={tie ? "" : `winner slot-${slotOf(first)}`}>{tie ? "It’s a tie" : `${nameOf(first)} wins`}</h1>
-      <p className="lead">
-        {tie
-          ? `Both answers scored ${scores[first].cc.toFixed(2)} out of 1.`
-          : `It scored ${scores[first].cc.toFixed(2)} out of 1, against ${scores[second].cc.toFixed(2)} for ${nameOf(second)}. ${verdict}`}
-      </p>
-      {isSample && <p className="note">This ranks the sample answers, not real model output.</p>}
+      <div className={`verdict ${!tie && slotOf(first) === "b" ? "verdict-b" : ""}`}>
+        <h1>{tie ? <>It’s <br />a tie</> : <><BigName name={nameOf(first)} /> wins</>}</h1>
+        <p>
+          {tie
+            ? `Both answers scored ${scores[first].cc.toFixed(2)} out of 1.`
+            : `It scored ${scores[first].cc.toFixed(2)} out of 1, against ${scores[second].cc.toFixed(2)} for ${nameOf(second)}. ${verdict}`}
+        </p>
+        {isSample && <p className="small">This ranks the sample answers, not real model output.</p>}
+      </div>
 
-      <section className="overall">
+      <section className="sheet">
+        <h2>How close it was</h2>
         <ul className="legend">
           {models.map((m) => <li key={m} className={`slot-${slotOf(m)}`}>{nameOf(m)} <b>{scores[m].cc.toFixed(2)}</b></li>)}
         </ul>
-        <FuzzyPlot large label={models.map((m) => `${nameOf(m)} centres on ${scores[m].aggregate_tfn.m.toFixed(2)} out of 1`).join(". ")}
+        <FuzzyPlot label={models.map((m) => `${nameOf(m)} peaks at ${scores[m].aggregate_tfn.m.toFixed(2)} out of 1`).join(". ")}
           series={models.map((m) => ({ slot: slotOf(m), tfn: scores[m].aggregate_tfn }))} />
-        <p className="note">Each triangle is an answer’s overall rating. The peak is the best estimate, and the more they overlap, the closer the call.</p>
+        <p className="note">Each peak is an answer’s overall rating. The more they overlap, the closer the call.</p>
       </section>
 
-      <section>
+      <section className="sheet">
         <h2>How each rating counted</h2>
         <div className="table-wrap">
           <table>
@@ -404,7 +419,6 @@ function Results({ results, nameOf, slotOf, isSample, onRerate, onReset }) {
           </table>
         </div>
         {!tie && <p className="drivers">What counted most for {nameOf(first)}: {explanation.top_drivers.join(", then ")}.</p>}
-      </section>
 
       <details className="math">
         <summary>Show the maths</summary>
@@ -425,10 +439,11 @@ function Results({ results, nameOf, slotOf, isSample, onRerate, onReset }) {
           </table>
         </div>
       </details>
+      </section>
 
-      <div className="actions">
-        <button type="button" className="btn primary" onClick={onReset}>Compare another prompt</button>
-        <button type="button" className="btn" onClick={onRerate}>Change my ratings</button>
+      <div className="actions dock">
+        <button type="button" className="btn ghost" onClick={onRerate}>Change my ratings</button>
+        <button type="button" className="btn" onClick={onReset}>New match</button>
       </div>
     </>
   );

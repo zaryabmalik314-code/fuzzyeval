@@ -13,6 +13,7 @@ Each rating r ∈ {1,2,3,4,5} maps to a TFN:
 """
 
 import math
+from itertools import product
 from dataclasses import dataclass
 
 
@@ -174,6 +175,48 @@ def fuzzy_topsis(
         "scores": {m: results[m] for m in model_names},
         "weights": {criteria_names[j]: round(w[j], 4) for j in range(n_criteria)},
         "explanation": explanation,
+        "sensitivity": weight_sensitivity(ratings),
+    }
+
+
+def weight_sensitivity(ratings: dict[str, list[int]]) -> dict | None:
+    """
+    Re-rank two models under every combination of importance ratings (1-5 each).
+
+    Every distance is linear in its weight, so for importance w:
+        CC = sum(w_j * d-_j) / sum(w_j * (d-_j + d+_j))
+    where d-_j and d+_j are the distances of the unweighted TFN to 0 and 1.
+
+    Returns the CC margin (first model minus second) for each combination.
+    """
+    models = list(ratings)
+    if len(models) != 2 or len(ratings[models[0]]) != 4:
+        return None
+
+    worst, ideal = TFN(0.0, 0.0, 0.0), TFN(1.0, 1.0, 1.0)
+    parts = []
+    for model in models:
+        tfns = [rating_to_tfn(r) for r in ratings[model]]
+        near = [t.distance_to(worst) for t in tfns]
+        parts.append((near, [n + t.distance_to(ideal) for n, t in zip(near, tfns)]))
+
+    margins = []
+    for combo in product(range(1, 6), repeat=4):
+        a, b = (
+            sum(w * n for w, n in zip(combo, near)) / sum(w * t for w, t in zip(combo, total))
+            for near, total in parts
+        )
+        margins.append(round(a - b, 4))
+
+    return {
+        "models": models,
+        "margins": margins,
+        "total": len(margins),
+        "wins": {
+            models[0]: sum(m > 0 for m in margins),
+            models[1]: sum(m < 0 for m in margins),
+        },
+        "ties": sum(m == 0 for m in margins),
     }
 
 

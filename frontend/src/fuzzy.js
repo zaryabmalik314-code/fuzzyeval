@@ -4,11 +4,10 @@ export function ratingToTfn(rating) {
   return { l: Math.max(0, m - 0.25), m, u: Math.min(1, m + 0.25) };
 }
 
-// Weighted centre of an answer's ratings, 0 to 1. Only moves the backdrop; the API does the ranking.
-export function liveScore(ratings, weights) {
-  const total = weights.reduce((a, b) => a + b, 0);
-  return ratings.reduce((sum, r, i) => {
-    const { l, m, u } = ratingToTfn(r);
-    return sum + ((l + m + u) / 3) * (weights[i] / total);
-  }, 0);
+export function membership(x, l, m, u) {
+  if (x < l || x > u) return 0;
+  if (x <= m) return m === l ? 1 : (x - l) / (m - l);
+  return u === m ? 1 : (u - x) / (u - m);
 }
+
+export const centroid = ({ l, m, u }) => (l + m + u) / 3;

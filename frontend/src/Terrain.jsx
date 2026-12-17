@@ -44,8 +44,8 @@ function makeSurface(color) {
     return g;
   };
   const shared = { vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false };
-  const fill = new THREE.Mesh(build(faces), new THREE.MeshBasicMaterial({ ...shared, opacity: 0.26, side: THREE.DoubleSide }));
-  const lines = new THREE.LineSegments(build(segments), new THREE.LineBasicMaterial({ ...shared, opacity: 0.85 }));
+  const fill = new THREE.Mesh(build(faces), new THREE.MeshBasicMaterial({ ...shared, opacity: 0.16, side: THREE.DoubleSide }));
+  const lines = new THREE.LineSegments(build(segments), new THREE.LineBasicMaterial({ ...shared, opacity: 0.6 }));
   fill.frustumCulled = lines.frustumCulled = false;
   return { position, tint, fill, lines, color: new THREE.Color(color) };
 }
@@ -149,7 +149,7 @@ export default function Terrain({ ratings, weights, labels = [], backdrop = fals
       renderer.render(scene, camera);
       labelRefs.current.forEach((el, i) => {
         if (!el) return;
-        point.set(-WIDTH / 2 - 0.25, 0, ridgeZ(i)).applyMatrix4(pivot.matrixWorld).project(camera);
+        point.set(-WIDTH / 2 - 0.5, 0, ridgeZ(i)).applyMatrix4(pivot.matrixWorld).project(camera);
         const x = ((point.x + 1) / 2) * host.clientWidth;
         const y = ((1 - point.y) / 2) * host.clientHeight;
         el.style.transform = `translate(${x}px, ${y}px) translate(-100%, -50%)`;

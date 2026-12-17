@@ -26,22 +26,46 @@ export function Answers({ models }) {
 export default function Dashboard({ models, ratings, weights, results, isSample, onRate, onWeight }) {
   const [a, b] = models;
   return (
+    <>
     <div className="dash">
-      <Overview {...{ models, ratings, weights, results, isSample }} />
-      <Scoring {...{ models, ratings, weights, onRate, onWeight }} />
-      <Answers models={models} />
-      {results && (
-        <>
+      <div className="main">
+        <Overview {...{ models, ratings, weights, results, isSample }} />
+        <Answers models={models} />
+        {results ? (
           <div className="evidence">
             <Distance models={models} results={results} />
             <Lead a={a} b={b} results={results} />
             <Robustness a={a} b={b} results={results} />
           </div>
-          <Method models={models} results={results} />
-        </>
-      )}
+        ) : <Upcoming />}
+      </div>
+      <Scoring {...{ models, ratings, weights, onRate, onWeight }} />
     </div>
+    {results && <Method models={models} results={results} />}
+    </>
   );
+}
+
+function Upcoming() {
+  return (
+    <section className="panel upcoming">
+      <h2>What you get after scoring</h2>
+      <ul>
+        <li><h3>The winner</h3><p>A closeness score for each answer, and how big the lead is.</p></li>
+        <li><h3>The reason</h3><p>Which criteria won it, and for which answer.</p></li>
+        <li><h3>The stress test</h3><p>Whether the winner survives all 625 importance settings.</p></li>
+        <li><h3>The full calculation</h3><p>Every fuzzy TOPSIS step with your numbers.</p></li>
+      </ul>
+    </section>
+  );
+}
+
+const rowId = (m, i) => `score-${m.slot}-${i}`;
+
+function goTo(id) {
+  const row = document.getElementById(id);
+  row.scrollIntoView({ block: "center" });
+  row.querySelector("input").focus({ preventScroll: true, focusVisible: true });
 }
 
 function Overview({ models, ratings, weights, results, isSample }) {
@@ -49,7 +73,10 @@ function Overview({ models, ratings, weights, results, isSample }) {
   const gap = results ? results.scores[a.key].cc - results.scores[b.key].cc : 0;
   const size = Math.abs(gap);
 
-  const left = models.flatMap((m) => ratings[m.key]).filter((r) => r === null).length;
+  // Same order as the scoring panel: criterion by criterion.
+  const missing = CRITERIA.flatMap((c, i) =>
+    models.filter((m) => ratings[m.key][i] === null).map((m) => ({ id: rowId(m, i), label: `${c.name}, ${m.name}` })));
+  const left = missing.length;
 
   let title = "Now score the answers";
   let detail = "Read both, then rate each one from 1 to 5 on the four criteria. The ranking appears when all 8 are scored.";
@@ -75,20 +102,21 @@ function Overview({ models, ratings, weights, results, isSample }) {
       <div className="verdict" aria-live="polite">
         <h1>{title}</h1>
         <p>{detail}</p>
+        {left > 0 && <button type="button" className="btn next" onClick={() => goTo(missing[0].id)}>Next: {missing[0].label}</button>}
         {isSample && <p className="sample">Demo: both answers were written for this example, not produced by a model.</p>}
       </div>
       <dl className="scores">
         {models.map((m) => (
           <div key={m.key} className={`slot-${m.slot}`}>
             <dt><i className="dot" />{m.name}</dt>
-            <dd>{results ? results.scores[m.key].cc.toFixed(3) : "–"}</dd>
+            {results && <dd>{results.scores[m.key].cc.toFixed(3)}</dd>}
           </div>
         ))}
       </dl>
       <p className="ridges">Ridges, back to front: {NAMES.join(", ")}.</p>
       <p className="axis">
         <span>Very poor</span>
-        <span>Each ridge is a fuzzy rating. Taller means more important.</span>
+        <span>Each ridge is a fuzzy rating. Taller means more important. White is where both overlap.</span>
         <span>Very good</span>
       </p>
     </section>
@@ -113,7 +141,7 @@ function Scoring({ models, ratings, weights, onRate, onWeight }) {
           {models.map((m) => {
             const value = ratings[m.key][i];
             return (
-              <fieldset key={m.key} className={`slot-${m.slot}`}>
+              <fieldset key={m.key} id={rowId(m, i)} className={`slot-${m.slot} ${value === null ? "unscored" : ""}`}>
                 <legend><span>{m.name}</span><b>{LABELS[value] || "Not scored"}</b></legend>
                 <div className="scale">
                   {SCORES.map((v) => (
@@ -191,7 +219,7 @@ function Robustness({ a, b, results }) {
   else if (s.wins[a.key] === s.wins[b.key]) summary = `Each answer wins ${wins} of them.`;
   else if (wins === s.total) summary = `${top.name} wins all of them, so the importance you choose can’t change the winner.`;
   return (
-    <section className="panel">
+    <section className="panel robust">
       <h2>Does the result hold up?</h2>
       <p className="about">Your scores, re-ranked under all {s.total} possible importance settings. {summary}</p>
       <svg className="cells" viewBox="0 0 25 25" role="img" aria-label={summary}>

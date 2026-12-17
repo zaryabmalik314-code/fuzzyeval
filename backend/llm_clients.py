@@ -60,8 +60,7 @@ async def query_gemini(prompt: str, api_key: str, model: str = "gemini-3.8-flash
         async with httpx.AsyncClient(timeout=60.0) as client:
             resp = await client.post(
                 url,
-                headers={"Content-Type": "application/json"},
-                params={"key": api_key},
+                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
                 json={
                     "contents": [{"parts": [{"text": prompt}]}],
                     "generationConfig": {

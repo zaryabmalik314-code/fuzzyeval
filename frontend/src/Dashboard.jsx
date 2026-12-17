@@ -42,6 +42,7 @@ export default function Dashboard({ models, ratings, weights, results, isSample,
       <Scoring {...{ models, ratings, weights, onRate, onWeight }} />
     </div>
     {results && <Method models={models} results={results} />}
+    {results && <FinalVerdict a={a} b={b} results={results} />}
     </>
   );
 }
@@ -103,6 +104,9 @@ function Overview({ models, ratings, weights, results, isSample }) {
         <h1>{title}</h1>
         <p>{detail}</p>
         {left > 0 && <button type="button" className="btn next" onClick={() => goTo(missing[0].id)}>Next: {missing[0].label}</button>}
+        {results && left === 0 && (
+          <button type="button" className="btn next" onClick={() => document.getElementById("final-verdict").scrollIntoView({ block: "center" })}>See the final verdict</button>
+        )}
         {isSample && <p className="sample">Demo: both answers were written for this example, not produced by a model.</p>}
       </div>
       <dl className="scores">
@@ -235,6 +239,67 @@ function Robustness({ a, b, results }) {
         <li className="slot-b"><i className="dot" />{b.name}: {s.wins[b.key]}</li>
         <li><i className="dot" />Tie: {s.ties}</li>
       </ul>
+    </section>
+  );
+}
+
+const list = (names) => new Intl.ListFormat("en").format(names.map((n) => n.toLowerCase()));
+
+function FinalVerdict({ a, b, results }) {
+  const { scores, sensitivity } = results;
+  const gap = scores[a.key].cc - scores[b.key].cc;
+  const size = Math.abs(gap);
+  const tie = size < 0.00005;
+  const [win, lose] = gap >= 0 ? [a, b] : [b, a];
+
+  const diffs = NAMES.map((name) => ({
+    name,
+    diff: centroid(scores[win.key].weighted_tfns[name]) - centroid(scores[lose.key].weighted_tfns[name]),
+  }));
+  const ahead = diffs.filter((d) => d.diff > 0.0005).sort((x, y) => y.diff - x.diff).map((d) => d.name);
+  const behind = diffs.filter((d) => d.diff < -0.0005).sort((x, y) => x.diff - y.diff).map((d) => d.name);
+
+  let title = `${win.name} wins`;
+  if (tie) title = "It’s a tie";
+  else if (size < 0.05) title = `${win.name} wins, but only just`;
+  else if (size >= 0.15) title = `${win.name} wins clearly`;
+
+  let reason;
+  if (!ahead.length && !behind.length) reason = "Both answers scored the same on every criterion.";
+  else if (tie) reason = `${a.name} and ${b.name} are strong on different criteria, and the differences cancel out.`;
+  else {
+    reason = `It scored higher on ${list(ahead)}.`;
+    reason += behind.length ? ` ${lose.name} was better on ${list(behind)}, but not by enough to change the result.` : ` ${lose.name} didn’t score higher on anything.`;
+  }
+
+  const wins = sensitivity.wins[win.key];
+  const share = wins / sensitivity.total;
+  let trust = "It depends on which criteria you care about most, so explain why you chose these importance settings.";
+  if (share === 1) trust = "The winner stays the same whatever importance you give each criterion.";
+  else if (share >= 0.8) trust = "The winner rarely changes when the importance settings do.";
+
+  return (
+    <section id="final-verdict" className={`panel final-verdict ${tie ? "" : `slot-${win.slot}`}`}>
+      <div className="final-main">
+        <h2>Final verdict</h2>
+        <p className="final-title">{title}</p>
+        <p className="final-reason">{reason}</p>
+        <p className="about">Based on your scores for this one question, not on how good each model is overall.</p>
+      </div>
+      <dl>
+        <div>
+          <dt>Closeness to the ideal</dt>
+          <dd>{scores[win.key].cc.toFixed(3)} <span>vs {scores[lose.key].cc.toFixed(3)}</span></dd>
+          <p>{tie ? "There is no gap between them." : `A lead of ${size.toFixed(3)} on a scale from 0 to 1.`}</p>
+        </div>
+        {!tie && (
+          <div>
+            <dt>Importance settings won</dt>
+            <dd>{wins} <span>of {sensitivity.total}</span></dd>
+            <p>{trust}</p>
+          </div>
+        )}
+      </dl>
     </section>
   );
 }

@@ -2,7 +2,7 @@
 LLM API clients for Groq and Google Gemini.
 """
 
-import os
+import re
 import asyncio
 import httpx
 from dataclasses import dataclass
@@ -44,7 +44,8 @@ async def query_groq(prompt: str, api_key: str, model: str = "openai/gpt-oss-120
             resp.raise_for_status()
             data = resp.json()
             choice = data["choices"][0]
-            text = choice["message"]["content"]
+            # Qwen writes its private reasoning into the answer; people should only see the answer.
+            text = re.sub(r"<think>.*?(</think>|$)", "", choice["message"]["content"], flags=re.DOTALL).strip()
             if choice.get("finish_reason") == "length":
                 text += CUT_OFF
             return LLMResponse(

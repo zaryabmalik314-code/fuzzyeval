@@ -8,6 +8,13 @@ import httpx
 from dataclasses import dataclass
 
 
+# Both models think before answering, and that hidden thinking counts towards the
+# limit. Too low a limit cuts the visible answer short and skews the comparison.
+GROQ_MAX_TOKENS = 4096
+GEMINI_MAX_TOKENS = 8192
+CUT_OFF = "\n\n*(This answer reached the length limit and was cut off.)*"
+
+
 @dataclass
 class LLMResponse:
     model_name: str
@@ -31,12 +38,15 @@ async def query_groq(prompt: str, api_key: str, model: str = "openai/gpt-oss-120
                     "model": model,
                     "messages": [{"role": "user", "content": prompt}],
                     "temperature": 0.7,
-                    "max_tokens": 1024,
+                    "max_tokens": GROQ_MAX_TOKENS,
                 },
             )
             resp.raise_for_status()
             data = resp.json()
-            text = data["choices"][0]["message"]["content"]
+            choice = data["choices"][0]
+            text = choice["message"]["content"]
+            if choice.get("finish_reason") == "length":
+                text += CUT_OFF
             return LLMResponse(
                 model_name=f"Groq ({model.split('-')[0].title()})",
                 provider="groq",
@@ -65,13 +75,16 @@ async def query_gemini(prompt: str, api_key: str, model: str = "gemini-3.8-flash
                     "contents": [{"parts": [{"text": prompt}]}],
                     "generationConfig": {
                         "temperature": 0.7,
-                        "maxOutputTokens": 1024,
+                        "maxOutputTokens": GEMINI_MAX_TOKENS,
                     },
                 },
             )
             resp.raise_for_status()
             data = resp.json()
-            text = data["candidates"][0]["content"]["parts"][0]["text"]
+            candidate = data["candidates"][0]
+            text = "".join(p.get("text", "") for p in candidate["content"]["parts"] if not p.get("thought"))
+            if candidate.get("finishReason") == "MAX_TOKENS":
+                text += CUT_OFF
             return LLMResponse(
                 model_name=f"Gemini ({model})",
                 provider="gemini",

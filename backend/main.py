@@ -3,18 +3,24 @@ FuzzyEval API — FastAPI backend
 ================================
 POST /api/query     → send prompt to Groq + Gemini, get both responses
 POST /api/evaluate  → rate both responses, run fuzzy TOPSIS, get ranking
+GET  /api/keys      → which providers have a key saved on the server
 GET  /api/health    → health check
 """
 
-from fastapi import FastAPI, HTTPException
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 import os
+import time
+from collections import deque
 from pathlib import Path
 
 from llm_clients import query_both
 from fuzzy_engine import fuzzy_topsis, LINGUISTIC_LABELS
+
+load_dotenv(Path(__file__).parent.parent / ".env")
 
 app = FastAPI(title="FuzzyEval", version="1.0.0")
 
@@ -32,10 +38,12 @@ app.add_middleware(
 
 class QueryRequest(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=5000)
-    groq_api_key: str = Field(..., min_length=1)
-    gemini_api_key: str = Field(..., min_length=1)
-    groq_model: str = "llama-3.1-70b-versatile"
-    gemini_model: str = "gemini-1.5-flash"
+    # Leave a key empty to use the one saved on the server.
+    groq_api_key: str = ""
+    gemini_api_key: str = ""
+    # The model name goes into the provider URL, so only plain names are allowed.
+    groq_model: str = Field("openai/gpt-oss-120b", pattern=r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)?$")
+    gemini_model: str = Field("gemini-3.8-flash", pattern=r"^gemini-[A-Za-z0-9.-]+$")
 
 class QueryResponse(BaseModel):
     prompt: str
@@ -52,11 +60,51 @@ class ConfigResponse(BaseModel):
     models: dict
 
 
+# ── Server keys ───────────────────────────────────────────────────
+
+def server_key(provider: str) -> str:
+    return os.getenv(f"{provider.upper()}_API_KEY", "").strip()
+
+
+# The site is public, so limit how fast visitors can spend the server's keys.
+VISITOR_LIMIT, VISITOR_WINDOW = 20, 10 * 60
+DAILY_LIMIT, DAY = 300, 24 * 60 * 60
+_recent: dict[str, deque] = {}
+
+
+def _full(name: str, limit: int, window: int, now: float) -> bool:
+    times = _recent.setdefault(name, deque())
+    while times and now - times[0] > window:
+        times.popleft()
+    return len(times) >= limit
+
+
+def check_limit(request: Request) -> None:
+    now = time.time()
+    if len(_recent) > 5000:
+        _recent_all = _recent.get("all", deque())
+        _recent.clear()
+        _recent["all"] = _recent_all
+    visitor = "ip:" + (request.headers.get("x-real-ip") or (request.client.host if request.client else "unknown"))
+    if _full(visitor, VISITOR_LIMIT, VISITOR_WINDOW, now):
+        raise HTTPException(429, "Too many questions at once. Wait a few minutes, then try again.")
+    if _full("all", DAILY_LIMIT, DAY, now):
+        raise HTTPException(429, "FuzzyEval has reached its daily limit. Try again tomorrow, or open the demo.")
+    _recent[visitor].append(now)
+    _recent["all"].append(now)
+
+
 # ── Routes ────────────────────────────────────────────────────────
 
 @app.get("/api/health")
 async def health():
     return {"status": "ok", "service": "FuzzyEval"}
+
+
+@app.get("/api/keys")
+async def saved_keys():
+    """Say which providers have a key saved on the server. Never returns the keys."""
+    return {provider: bool(server_key(provider)) for provider in ("groq", "gemini")}
 
 
 @app.get("/api/config")
@@ -87,12 +135,19 @@ async def get_config():
 
 
 @app.post("/api/query")
-async def query_models(req: QueryRequest):
+async def query_models(req: QueryRequest, request: Request):
     """Send prompt to both LLMs and return their responses."""
+    groq_key = req.groq_api_key.strip() or server_key("groq")
+    gemini_key = req.gemini_api_key.strip() or server_key("gemini")
+    if not groq_key or not gemini_key:
+        raise HTTPException(400, "Add your API keys first.")
+    if not (req.groq_api_key.strip() and req.gemini_api_key.strip()):
+        check_limit(request)
+
     responses = await query_both(
         prompt=req.prompt,
-        groq_key=req.groq_api_key,
-        gemini_key=req.gemini_api_key,
+        groq_key=groq_key,
+        gemini_key=gemini_key,
         groq_model=req.groq_model,
         gemini_model=req.gemini_model,
     )

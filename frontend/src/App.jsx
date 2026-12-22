@@ -32,13 +32,19 @@ async function post(path, body, signal) {
     body: JSON.stringify(body),
     signal,
   });
-  if (!res.ok) throw new Error(`API error: ${res.status}`);
+  if (!res.ok) {
+    const error = new Error(`API error: ${res.status}`);
+    // The server words its own limit messages for people.
+    if (res.status === 429) error.friendly = (await res.json().catch(() => ({}))).detail;
+    throw error;
+  }
   return res.json();
 }
 
 export default function App() {
   const [groqKey, setGroqKey] = useState(() => localStorage.getItem("groq_key") || "");
   const [geminiKey, setGeminiKey] = useState(() => localStorage.getItem("gemini_key") || "");
+  const [saved, setSaved] = useState({ groq: false, gemini: false });
   const [groqModel, setGroqModel] = useState(GROQ_MODELS[0].id);
   const [geminiModel, setGeminiModel] = useState(GEMINI_MODELS[0].id);
 
@@ -52,6 +58,10 @@ export default function App() {
   const [results, setResults] = useState(null);
   const keysRef = useRef(null);
 
+  // Providers whose key is saved on the server need nothing from the visitor.
+  useEffect(() => {
+    fetch(`${API}/keys`).then((r) => (r.ok ? r.json() : null)).then((k) => { if (k) setSaved(k); }).catch(() => {});
+  }, []);
   useEffect(() => { localStorage.setItem("groq_key", groqKey); }, [groqKey]);
   useEffect(() => { localStorage.setItem("gemini_key", geminiKey); }, [geminiKey]);
 
@@ -84,14 +94,14 @@ export default function App() {
   const run = async (e) => {
     e.preventDefault();
     if (!prompt.trim()) { setError("Write a question first."); return; }
-    if (!groqKey || !geminiKey) { keysRef.current.showModal(); return; }
+    if ((!saved.groq && !groqKey) || (!saved.gemini && !geminiKey)) { keysRef.current.showModal(); return; }
     setLoading(true);
     setError(null);
     try {
       const { responses } = await post("/query", {
         prompt: prompt.trim(),
-        groq_api_key: groqKey,
-        gemini_api_key: geminiKey,
+        groq_api_key: saved.groq ? "" : groqKey,
+        gemini_api_key: saved.gemini ? "" : geminiKey,
         groq_model: groqModel,
         gemini_model: geminiModel,
       });
@@ -99,8 +109,8 @@ export default function App() {
       const valid = responses.filter((r) => !r.error);
       if (failed.length) setError(failed.map(explainError).join("\n"));
       if (valid.length) open(valid, false);
-    } catch {
-      setError("Couldn't reach FuzzyEval. Check your connection, then try again.");
+    } catch (e) {
+      setError(e.friendly || "Couldn't reach FuzzyEval. Check your connection, then try again.");
     } finally {
       setLoading(false);
     }
@@ -122,6 +132,7 @@ export default function App() {
   };
 
   const started = models.length > 0;
+  const needsKeys = !saved.groq || !saved.gemini;
 
   return (
     <div className={started ? "app" : "app app-launch"}>
@@ -129,7 +140,7 @@ export default function App() {
         <span className="brand"><img src="/favicon.svg" alt="" width="34" height="34" />FuzzyEval</span>
         {started && <p className="question" title={prompt}>{prompt}</p>}
         <div className="top-actions">
-          <button type="button" className="btn quiet" onClick={() => keysRef.current.showModal()}><KeyRound size={18} aria-hidden="true" /><span>API keys</span></button>
+          {needsKeys && <button type="button" className="btn quiet" onClick={() => keysRef.current.showModal()}><KeyRound size={18} aria-hidden="true" /><span>API keys</span></button>}
           {started && <button type="button" className="btn" onClick={reset}><Plus size={19} aria-hidden="true" />New evaluation</button>}
         </div>
       </header>
@@ -160,7 +171,7 @@ export default function App() {
                 </button>
               </div>
             </form>
-            <button type="button" className="demo" onClick={openDemo} disabled={loading}>No API keys? Open the demo</button>
+            <button type="button" className="demo" onClick={openDemo} disabled={loading}>{needsKeys ? "No API keys? Open the demo" : "Open the demo"}</button>
           </div>
         )}
 
@@ -180,9 +191,9 @@ export default function App() {
       <dialog ref={keysRef} aria-labelledby="keys-title">
         <form method="dialog">
           <h2 id="keys-title">API keys</h2>
-          <p>You need both to run an evaluation. They’re saved in this browser and pass through this app’s server to Groq and Google when you send a question.</p>
-          <label>Groq<input type="password" value={groqKey} onChange={(e) => setGroqKey(e.target.value)} placeholder="gsk_..." autoComplete="off" /></label>
-          <label>Gemini<input type="password" value={geminiKey} onChange={(e) => setGeminiKey(e.target.value)} placeholder="AI..." autoComplete="off" /></label>
+          <p>You need this to run an evaluation. It’s saved in this browser and passes through this app’s server to Groq and Google when you send a question.</p>
+          {!saved.groq && <label>Groq<input type="password" value={groqKey} onChange={(e) => setGroqKey(e.target.value)} placeholder="gsk_..." autoComplete="off" /></label>}
+          {!saved.gemini && <label>Gemini<input type="password" value={geminiKey} onChange={(e) => setGeminiKey(e.target.value)} placeholder="AI..." autoComplete="off" /></label>}
           <button className="btn primary">Done</button>
         </form>
       </dialog>

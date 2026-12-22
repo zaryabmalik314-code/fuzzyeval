@@ -95,8 +95,8 @@ export default function Terrain({ ratings, weights, labels = [], backdrop = fals
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 100);
     const pivot = new THREE.Group();
-    // The dashboard panel is wide and short: taller ridges, and room on the left for labels.
-    if (!backdrop) { pivot.scale.y = 1.45; pivot.position.x = 0.9; }
+    // The dashboard panel is wide and short: keep ridges below the scores, and leave room on the left for labels.
+    if (!backdrop) { pivot.scale.y = 0.98; pivot.position.x = 0.9; }
     scene.add(pivot);
     const surfaces = COLORS.map(makeSurface);
     surfaces.forEach((s) => pivot.add(s.fill, s.lines));

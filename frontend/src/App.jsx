@@ -1,14 +1,14 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { KeyRound, LoaderCircle, Plus, TriangleAlert, X } from "lucide-react";
 import Dashboard, { Answers } from "./Dashboard";
-import { CRITERIA, GEMINI_MODELS, GROQ_MODELS } from "./config";
-import { SAMPLE_PROMPT, SAMPLE_RESPONSES } from "./sample";
+import { GEMINI_MODELS, GROQ_MODELS } from "./config";
+import { EXAMPLES } from "./sample";
 import "./App.css";
 
-const Terrain = lazy(() => import("./Terrain"));
+const Surface = lazy(() => import("./Surface"));
 const API = "/api";
 const PROVIDERS = { groq: "Groq", gemini: "Gemini" };
-const BACKDROP = { ratings: [[2, 4, 2, 3], [4, 3, 5, 4]], weights: [4, 5, 4, 5] };
+const UNSCORED = [[null, null, null, null], [null, null, null, null]];
 
 // model_name is the key the API ranks by; this is only what people see.
 const displayName = (r) =>
@@ -53,11 +53,18 @@ export default function App() {
   const [isSample, setIsSample] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
-  const [ratings, setRatings] = useState({});
-  const [weights, setWeights] = useState([5, 4, 3, 3]);
+  const [system, setSystem] = useState(null);
+  const [scores, setScores] = useState(UNSCORED);
+  // Who suggested the scores: status is "off", "working", "done", "failed" or "example".
+  const [judging, setJudging] = useState({ status: "off", scores: null, judges: [] });
+  const judgeRequest = useRef(null);
   const [results, setResults] = useState(null);
   const keysRef = useRef(null);
 
+  useEffect(() => {
+    fetch(`${API}/system`).then((r) => (r.ok ? r.json() : Promise.reject())).then(setSystem)
+      .catch(() => setError("Couldn't load the fuzzy system. Refresh the page to try again."));
+  }, []);
   // Providers whose key is saved on the server need nothing from the visitor.
   useEffect(() => {
     fetch(`${API}/keys`).then((r) => (r.ok ? r.json() : null)).then((k) => { if (k) setSaved(k); }).catch(() => {});
@@ -65,28 +72,53 @@ export default function App() {
   useEffect(() => { localStorage.setItem("groq_key", groqKey); }, [groqKey]);
   useEffect(() => { localStorage.setItem("gemini_key", geminiKey); }, [geminiKey]);
 
-  // Re-rank on every change once everything is scored, dropping replies that arrive out of date.
+  // Run the inference on every change once everything is scored, dropping replies that arrive out of date.
   useEffect(() => {
-    if (models.length < 2 || models.some((m) => ratings[m.key].includes(null))) return;
+    if (models.length < 2 || scores.flat().includes(null)) return;
     const request = new AbortController();
     const timer = setTimeout(() => {
-      post("/evaluate", { ratings, criteria_weights: weights, criteria_names: CRITERIA.map((c) => c.name) }, request.signal)
+      post("/evaluate", { scores }, request.signal)
         .then((r) => { setResults(r); setError(null); })
-        .catch((e) => { if (e.name !== "AbortError") setError("Couldn't update the ranking. Change a score to try again."); });
-    }, 80);
+        .catch((e) => { if (e.name !== "AbortError") setError("Couldn't update the result. Change a score to try again."); });
+    }, 60);
     return () => { clearTimeout(timer); request.abort(); };
-  }, [models, ratings, weights]);
+  }, [models, scores]);
 
-  const open = (responses, sample) => {
+  const judge = async (question, answers) => {
+    const request = new AbortController();
+    judgeRequest.current = request;
+    setJudging({ status: "working", scores: null, judges: [] });
+    try {
+      const found = await post("/judge", {
+        prompt: question,
+        answers,
+        groq_api_key: saved.groq ? "" : groqKey,
+        gemini_api_key: saved.gemini ? "" : geminiKey,
+      }, request.signal);
+      setScores(found.scores);
+      setJudging({ status: "done", ...found });
+    } catch (e) {
+      if (request.signal.aborted) return;
+      setJudging({ status: "failed", scores: null, judges: [] });
+      setError(e.friendly || "The AI judges didn't return usable scores. Set the scores yourself with the sliders.");
+    }
+  };
+  const stopJudging = () => {
+    judgeRequest.current?.abort();
+    setJudging({ status: "off", scores: null, judges: [] });
+  };
+
+  const open = (responses, example) => {
     const next = responses.map((r) => ({
       key: r.model_name,
       name: displayName(r),
       text: r.response_text,
       slot: r.provider === "gemini" || r.model_id === "sample-b" ? "b" : "a",
     }));
-    setRatings(Object.fromEntries(next.map((m) => [m.key, [null, null, null, null]])));
+    setScores(example ? example.scores : UNSCORED);
+    setJudging({ status: example ? "example" : "off", scores: example?.scores ?? null, judges: [] });
     setResults(null);
-    setIsSample(sample);
+    setIsSample(Boolean(example));
     setModels(next);
     window.scrollTo(0, 0);
   };
@@ -108,7 +140,8 @@ export default function App() {
       const failed = responses.filter((r) => r.error);
       const valid = responses.filter((r) => !r.error);
       if (failed.length) setError(failed.map(explainError).join("\n"));
-      if (valid.length) open(valid, false);
+      if (valid.length) open(valid, null);
+      if (valid.length === 2) judge(prompt.trim(), valid.map((r) => r.response_text));
     } catch (e) {
       setError(e.friendly || "Couldn't reach FuzzyEval. Check your connection, then try again.");
     } finally {
@@ -116,19 +149,17 @@ export default function App() {
     }
   };
 
-  const openDemo = () => { setError(null); setPrompt(SAMPLE_PROMPT); open(SAMPLE_RESPONSES, true); };
+  const openExample = (example) => { setError(null); setPrompt(example.prompt); open(example.responses, example); };
   const reset = () => {
     if (isSample) setPrompt("");
+    stopJudging();
     setModels([]);
     setResults(null);
     setError(null);
     window.scrollTo(0, 0);
   };
-  const rate = (key, i, v) => {
-    setRatings((p) => ({ ...p, [key]: p[key].map((x, j) => (j === i ? v : x)) }));
-  };
-  const weigh = (i, v) => {
-    setWeights((p) => p.map((x, j) => (j === i ? v : x)));
+  const rate = (answer, i, v) => {
+    setScores((p) => p.map((row, k) => (k === answer ? row.map((x, j) => (j === i ? v : x)) : row)));
   };
 
   const started = models.length > 0;
@@ -156,9 +187,9 @@ export default function App() {
       <main>
         {!started && (
           <div className="launch">
-            <Suspense fallback={null}><Terrain backdrop ratings={BACKDROP.ratings} weights={BACKDROP.weights} /></Suspense>
-            <h1>Which AI answered better? Measure it.</h1>
-            <p className="lead">Send one question to two models and score the answers in plain words. Fuzzy TOPSIS turns your judgement into a ranking you can explain.</p>
+            {system && <Suspense fallback={null}><Surface backdrop heights={system.surface} /></Suspense>}
+            <h1>Which AI answered better? Let fuzzy logic decide.</h1>
+            <p className="lead">Ask two chatbots the same question. AI judges score both answers, then a fuzzy inference system with 75 rules picks the best one and shows its reasoning.</p>
             <form className="composer" onSubmit={run}>
               <textarea aria-label="Your question" value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={3} maxLength={5000}
                 placeholder="Ask something, such as: explain quantum computing in simple terms" />
@@ -171,20 +202,24 @@ export default function App() {
                 </button>
               </div>
             </form>
-            <button type="button" className="demo" onClick={openDemo} disabled={loading}>{needsKeys ? "No API keys? Open the demo" : "Open the demo"}</button>
+            <div className="examples">
+              <span>Or open an example:</span>
+              {EXAMPLES.map((x) => <button key={x.id} type="button" className="demo" onClick={() => openExample(x)} disabled={loading}>{x.name}</button>)}
+            </div>
           </div>
         )}
 
         {models.length === 1 && (
           <div className="single">
             <h1>Only one answer came back</h1>
-            <p className="lead">Ranking needs two. Fix the problem above, then start a new evaluation.</p>
+            <p className="lead">Comparing needs two. Fix the problem above, then start a new evaluation.</p>
             <Answers models={models} />
           </div>
         )}
 
-        {models.length === 2 && (
-          <Dashboard {...{ models, ratings, weights, results, isSample }} onRate={rate} onWeight={weigh} />
+        {models.length === 2 && system && (
+          <Dashboard {...{ system, models, scores, results, judging, isSample }}
+            onRate={rate} onRestore={() => setScores(judging.scores)} onStopJudging={stopJudging} />
         )}
       </main>
 

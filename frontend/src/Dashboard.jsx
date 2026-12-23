@@ -1,12 +1,13 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useState } from "react";
+import { LoaderCircle } from "lucide-react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { CRITERIA, LABELS } from "./config";
-import { centroid } from "./fuzzy";
+import { CRITERIA } from "./config";
+import { CENTRES, describe, inWords, triangle } from "./fuzzy";
 
-const Terrain = lazy(() => import("./Terrain"));
-const SCORES = [1, 2, 3, 4, 5];
-const NAMES = CRITERIA.map((c) => c.name);
+const Surface = lazy(() => import("./Surface"));
+const SHORT = ["VP", "P", "F", "G", "VG"];
+const STAGE_ORDER = ["substance", "delivery", "quality"];
 
 export function Answers({ models }) {
   return (
@@ -23,45 +24,24 @@ export function Answers({ models }) {
   );
 }
 
-export default function Dashboard({ models, ratings, weights, results, isSample, onRate, onWeight }) {
-  const [a, b] = models;
+export default function Dashboard({ system, models, scores, results, judging, isSample, onRate, onRestore, onStopJudging }) {
   return (
     <>
-    <div className="dash">
-      <div className="main">
-        <Overview {...{ models, ratings, weights, results, isSample }} />
-        <Answers models={models} />
-        {results ? (
-          <div className="evidence">
-            <Distance models={models} results={results} />
-            <Lead a={a} b={b} results={results} />
-            <Robustness a={a} b={b} results={results} />
-          </div>
-        ) : <Upcoming />}
+      <div className="dash">
+        <div className="main">
+          <Overview {...{ system, models, scores, results, judging, isSample, onStopJudging }} />
+          {results && <Inference {...{ system, models, results }} />}
+          <Answers models={models} />
+          {results && <Checks {...{ models, results }} />}
+        </div>
+        <Scoring {...{ system, models, scores, judging, onRate, onRestore }} />
       </div>
-      <Scoring {...{ models, ratings, weights, onRate, onWeight }} />
-    </div>
-    {results && <Method models={models} results={results} />}
-    {results && <FinalVerdict a={a} b={b} results={results} />}
+      {results && <FinalVerdict {...{ system, models, results }} />}
     </>
   );
 }
 
-function Upcoming() {
-  return (
-    <section className="panel upcoming">
-      <h2>What you get after scoring</h2>
-      <ul>
-        <li><h3>The winner</h3><p>A closeness score for each answer, and how big the lead is.</p></li>
-        <li><h3>The reason</h3><p>Which criteria won it, and for which answer.</p></li>
-        <li><h3>The stress test</h3><p>Whether the winner survives all 625 importance settings.</p></li>
-        <li><h3>The full calculation</h3><p>Every fuzzy TOPSIS step with your numbers.</p></li>
-      </ul>
-    </section>
-  );
-}
-
-const rowId = (m, i) => `score-${m.slot}-${i}`;
+const rowId = (k, i) => `score-${k}-${i}`;
 
 function goTo(id) {
   const row = document.getElementById(id);
@@ -69,301 +49,280 @@ function goTo(id) {
   row.querySelector("input").focus({ preventScroll: true, focusVisible: true });
 }
 
-function Overview({ models, ratings, weights, results, isSample }) {
-  const [a, b] = models;
-  const gap = results ? results.scores[a.key].cc - results.scores[b.key].cc : 0;
-  const size = Math.abs(gap);
-
-  // Same order as the scoring panel: criterion by criterion.
+function Overview({ system, models, scores, results, judging, isSample, onStopJudging }) {
+  const working = judging.status === "working";
   const missing = CRITERIA.flatMap((c, i) =>
-    models.filter((m) => ratings[m.key][i] === null).map((m) => ({ id: rowId(m, i), label: `${c.name}, ${m.name}` })));
+    models.flatMap((m, k) => (scores[k][i] === null ? [{ id: rowId(k, i), label: `${c.name}, ${m.name}` }] : [])));
   const left = missing.length;
 
-  let title = "Now score the answers";
-  let detail = "Read both, then rate each one from 1 to 5 on the four criteria. The ranking appears when all 8 are scored.";
-  if (left > 0 && left < 8) {
-    title = `${left} ${left === 1 ? "score" : "scores"} to go`;
-    detail = "The ranking appears when all 8 are scored.";
+  let title = left === 8 ? "Now score the answers" : `${left} ${left === 1 ? "score" : "scores"} to go`;
+  let detail = "Set all 8 sliders and the fuzzy system picks the winner.";
+  if (working) {
+    title = "Two AI judges are scoring";
+    detail = "Each one scores both answers without knowing who wrote them. You can change any score afterwards.";
   }
   if (results) {
-    if (size < 0.00005) {
-      title = "Dead level";
-      detail = "Both answers are equally close to the ideal.";
-    } else {
-      title = `${(gap > 0 ? a : b).name} leads`;
-      detail = `Ahead by ${size.toFixed(3)} in closeness to the ideal. ${size < 0.05 ? "That is practically a tie." : size < 0.15 ? "That is a moderate lead." : "That is a clear lead."}`;
-    }
+    const [a, b] = results.answers.map((r) => r.quality);
+    title = results.winner === null ? "Too close to call" : `${models[results.winner].name} wins`;
+    detail = results.winner === null
+      ? "The fuzzy system gives both answers the same quality."
+      : `Its quality is ${Math.max(a, b).toFixed(1)} out of 100, against ${Math.min(a, b).toFixed(1)}.`;
   }
+  const points = results?.answers.map((r) => [r.stages.substance.output, r.stages.delivery.output, r.quality]);
 
   return (
     <section className="panel overview">
-      <Suspense fallback={null}>
-        <Terrain ratings={models.map((m) => ratings[m.key])} weights={weights} labels={NAMES} />
-      </Suspense>
+      <Suspense fallback={null}><Surface heights={system.surface} points={points} /></Suspense>
       <div className="verdict" aria-live="polite">
         <h1>{title}</h1>
         <p>{detail}</p>
-        {left > 0 && <button type="button" className="btn next" onClick={() => goTo(missing[0].id)}>Next: {missing[0].label}</button>}
-        {results && left === 0 && (
-          <button type="button" className="btn next" onClick={() => document.getElementById("final-verdict").scrollIntoView({ block: "center" })}>See the final verdict</button>
+        {working && (
+          <p className="working"><LoaderCircle className="spin" size={22} aria-hidden="true" />
+            <button type="button" className="btn next" onClick={onStopJudging}>Score them myself</button></p>
         )}
-        {isSample && <p className="sample">Demo: both answers were written for this example, not produced by a model.</p>}
+        {!working && left > 0 && <button type="button" className="btn next" onClick={() => goTo(missing[0].id)}>Next: {missing[0].label}</button>}
+        {results && <button type="button" className="btn next" onClick={() => document.getElementById("final-verdict").scrollIntoView({ block: "center" })}>See the final verdict</button>}
+        {isSample && <p className="sample">Example: the answers and their scores were written by hand, not by an AI.</p>}
       </div>
       <dl className="scores">
-        {models.map((m) => (
+        {models.map((m, k) => (
           <div key={m.key} className={`slot-${m.slot}`}>
             <dt><i className="dot" />{m.name}</dt>
-            {results && <dd>{results.scores[m.key].cc.toFixed(3)}</dd>}
+            {results && <dd>{results.answers[k].quality.toFixed(1)}</dd>}
+            {results && <dd className="term">{results.answers[k].terms[0].term}</dd>}
           </div>
         ))}
       </dl>
-      <p className="ridges">Ridges, back to front: {NAMES.join(", ")}.</p>
-      <p className="axis">
-        <span>Very poor</span>
-        <span>Each ridge is a fuzzy rating. Taller means more important. White is where both overlap.</span>
-        <span>Very good</span>
-      </p>
+      <p className="axis">Higher ground means better quality. Each answer stands where its scores put it.</p>
     </section>
   );
 }
 
-function Scoring({ models, ratings, weights, onRate, onWeight }) {
+/** The five fuzzy sets, with each answer's score cutting through them. */
+function Sets({ values, models, terms }) {
+  return (
+    <svg className="sets" viewBox="0 0 100 34" preserveAspectRatio="none" aria-hidden="true">
+      {CENTRES.map((c, i) => <path key={terms[i]} d={`M${c - 25} 33L${c} 3L${c + 25} 33`} />)}
+      {values.map((v, k) => v !== null && (
+        <line key={models[k].key} className={`slot-${models[k].slot}`} x1={v * 10} x2={v * 10} y1="0" y2="34" />
+      ))}
+    </svg>
+  );
+}
+
+function Scoring({ system, models, scores, judging, onRate, onRestore }) {
+  const working = judging.status === "working";
+  const edited = judging.scores && JSON.stringify(scores) !== JSON.stringify(judging.scores);
+  const names = judging.judges.map((j) => j.name);
+  let source = "Drag each slider from 0 to 10.";
+  if (working) source = "Waiting for the AI judges.";
+  if (judging.status === "done") source = names.length > 1 ? `Average of two AI judges: ${names.join(" and ")}. Drag to change.` : `Scored by ${names[0]}. The other judge didn’t answer. Drag to change.`;
+  if (judging.status === "example") source = "Example scores. Drag one and watch the rules react.";
+  if (edited) source = "You changed these scores.";
   return (
     <section className="panel scoring">
-      <h2>Score the answers</h2>
+      <h2>Scores</h2>
+      <p className="legend">{models.map((m) => <span key={m.key} className={`slot-${m.slot}`}><i className="dot" />{m.name}</span>)}</p>
+      <p className="about">{source}</p>
+      {edited && <button type="button" className="restore" onClick={onRestore}>{judging.status === "example" ? "Restore the example scores" : "Restore the AI scores"}</button>}
       {CRITERIA.map((c, i) => (
-        <div key={c.name} className="criterion">
-          <div className="criterion-head">
-            <h3>{c.name}</h3>
-            <label>Importance
-              <select value={weights[i]} onChange={(e) => onWeight(i, Number(e.target.value))} aria-label={`Importance of ${c.name}`}>
-                {SCORES.map((v) => <option key={v} value={v}>{v}</option>)}
-              </select>
-            </label>
-          </div>
-          <p className="criterion-about">{c.desc}</p>
-          {models.map((m) => {
-            const value = ratings[m.key][i];
+        <fieldset key={c.name} className="criterion" disabled={working}>
+          <legend>{c.name}<span>{c.desc}</span></legend>
+          <Sets values={scores.map((row) => row[i])} models={models} terms={system.terms} />
+          {models.map((m, k) => {
+            const value = scores[k][i];
+            const words = value === null ? "Not scored" : inWords(describe(value * 10, system.terms));
+            const set = (e) => onRate(k, i, Number(e.currentTarget.value));
             return (
-              <fieldset key={m.key} id={rowId(m, i)} className={`slot-${m.slot} ${value === null ? "unscored" : ""}`}>
-                <legend><span>{m.name}</span><b>{LABELS[value] || "Not scored"}</b></legend>
-                <div className="scale">
-                  {SCORES.map((v) => (
-                    <label key={v} className={v <= value ? "on" : ""}>
-                      <input type="radio" name={`${c.name}-${m.key}`} checked={v === value}
-                        onChange={() => onRate(m.key, i, v)} aria-label={`${v}, ${LABELS[v]}`} />
-                      <span>{v}</span>
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
+              <div key={m.key} id={rowId(k, i)} className={`slider slot-${m.slot} ${value === null ? "unscored" : ""}`}>
+                {/* A click on the resting position doesn't count as a change, so listen for it too. */}
+                <input type="range" min="0" max="10" step="0.5" value={value ?? 5} onChange={set} onClick={value === null ? set : undefined}
+                  style={{ "--fill": `${(value ?? 0) * 10}%` }} aria-label={`${c.name} of ${m.name}`} aria-valuetext={value === null ? words : `${value}, ${words}`} />
+                <b>{value ?? "–"}</b>
+                <span>{words}</span>
+              </div>
             );
           })}
-        </div>
+          {judging.judges.length > 0 && (
+            <details>
+              <summary>Why the judges gave these scores</summary>
+              {models.map((m, k) => (
+                <div key={m.key} className={`reasons slot-${m.slot}`}>
+                  <h3>{m.name}</h3>
+                  {judging.judges.map((j) => <p key={j.name}><b>{j.name}, {j.answers[k][i].score}:</b> {j.answers[k][i].reason || "No reason given."}</p>)}
+                </div>
+              ))}
+            </details>
+          )}
+        </fieldset>
       ))}
     </section>
   );
 }
 
-function Distance({ models, results }) {
+const ruleText = (stage, r, terms) =>
+  `IF ${stage.inputs[0].toLowerCase()} is ${terms[r.first]} AND ${stage.inputs[1].toLowerCase()} is ${terms[r.second]} THEN ${stage.name.toLowerCase()} is ${terms[r.then]}`;
+
+function Inference({ system, models, results }) {
+  const [chosen, setChosen] = useState(null);
+  const shown = chosen ?? results.winner ?? 0;
+  const answer = results.answers[shown];
+  const fired = STAGE_ORDER.reduce((n, id) => n + answer.stages[id].fired.length, 0);
   return (
-    <section className="panel">
-      <h2>Distance to the ideal</h2>
-      <p className="about">The best answer sits near the ideal and far from the worst case.</p>
-      <div className="tracks">
-        {models.map((m) => {
-          const s = results.scores[m.key];
-          return (
-            <div key={m.key} className={`track slot-${m.slot}`}>
-              <h3>{m.name}<b>{s.cc.toFixed(3)}</b></h3>
-              <div className="rail"><i style={{ width: `${s.cc * 100}%` }} /><b style={{ left: `${s.cc * 100}%` }} /></div>
-              <p><span>{s.d_minus.toFixed(3)} from the worst</span><span>{s.d_plus.toFixed(3)} to the ideal</span></p>
-            </div>
-          );
-        })}
+    <section className={`panel inference slot-${models[shown].slot}`}>
+      <div className="inference-head">
+        <div>
+          <h2>How the fuzzy system decided</h2>
+          <p className="about">{fired} of its 75 rules fired for this answer. Lit cells are those rules, and the number is how strongly each one fired.</p>
+        </div>
+        <div className="switch" role="group" aria-label="Answer to explain">
+          {models.map((m, k) => (
+            <button key={m.key} type="button" className={`slot-${m.slot}`} aria-pressed={k === shown} onClick={() => setChosen(k)}><i className="dot" />{m.name}</button>
+          ))}
+        </div>
       </div>
+      <div className="stages">
+        {STAGE_ORDER.map((id) => <Stage key={id} stage={system.stages[id]} run={answer.stages[id]} terms={system.terms} />)}
+      </div>
+      <p className="about">{system.terms.map((t, i) => `${SHORT[i]} = ${t}`).join(", ")}. AND multiplies the two memberships, fired rules add up, and the dashed line is the centroid. This is an additive fuzzy system (Kosko), a family proven to be universal approximators.</p>
     </section>
   );
 }
 
-function Lead({ a, b, results }) {
-  const rows = NAMES.map((name) => ({
-    name,
-    diff: centroid(results.scores[a.key].weighted_tfns[name]) - centroid(results.scores[b.key].weighted_tfns[name]),
-  }));
-  const max = Math.max(0.1, ...rows.map((r) => Math.abs(r.diff)));
+function Stage({ stage, run, terms }) {
+  const strength = (i, j) => run.fired.find((r) => r.first === i && r.second === j)?.strength;
   return (
-    <section className="panel">
-      <h2>Where the lead comes from</h2>
-      <p className="about">Weighted gap on each criterion. Bars point to the stronger answer.</p>
-      <div className="lead-names"><span className="slot-a">{a.name}</span><span className="slot-b">{b.name}</span></div>
-      <ul className="gaps">
-        {rows.map(({ name, diff }) => {
-          const even = Math.abs(diff) < 0.0005;
-          const side = diff > 0 ? "right" : "left";
-          return (
-            <li key={name} className={diff > 0 ? "slot-a" : "slot-b"}>
-              <span>{name}</span><b>{even ? "Even" : Math.abs(diff).toFixed(3)}</b>
-              <div className="split"><i style={{ width: even ? 0 : `${(Math.abs(diff) / max) * 50}%`, [side]: "50%" }} /></div>
-            </li>
-          );
-        })}
-      </ul>
-    </section>
+    <div className="stage">
+      <h3>{stage.name}<b>{run.output.toFixed(1)}</b></h3>
+      <p className="stage-inputs">{stage.inputs[0]} {run.inputs[0].toFixed(0)} (down) and {stage.inputs[1].toLowerCase()} {run.inputs[1].toFixed(0)} (across)</p>
+      <table className="rules">
+        <thead><tr><td />{terms.map((t, j) => <th key={t} scope="col"><abbr title={t}>{SHORT[j]}</abbr></th>)}</tr></thead>
+        <tbody>
+          {[4, 3, 2, 1, 0].map((i) => (
+            <tr key={i}>
+              <th scope="row"><abbr title={terms[i]}>{SHORT[i]}</abbr></th>
+              {stage.rules[i].map((then, j) => {
+                const s = strength(i, j);
+                return (
+                  <td key={j} className={s ? "fired" : ""} style={{ "--level": then, "--strength": s ?? 0 }} title={ruleText(stage, { first: i, second: j, then }, terms)}>
+                    {SHORT[then]}{s && <span>{s.toFixed(2)}</span>}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <Output strengths={run.strengths} output={run.output} name={stage.name} />
+      <p className="strongest">Strongest rule: {ruleText(stage, run.fired[0], terms)}.</p>
+      <p className="about">{stage.why}</p>
+    </div>
   );
 }
 
-function Robustness({ a, b, results }) {
-  const s = results.sensitivity;
-  const top = s.wins[a.key] >= s.wins[b.key] ? a : b;
-  const wins = s.wins[top.key];
-  const peak = Math.max(0.02, ...s.margins.map(Math.abs));
-  let summary = `${top.name} wins ${wins} of them.`;
-  if (wins === 0) summary = "The answers tie under every one.";
-  else if (s.wins[a.key] === s.wins[b.key]) summary = `Each answer wins ${wins} of them.`;
-  else if (wins === s.total) summary = `${top.name} wins all of them, so the importance you choose can’t change the winner.`;
+/** The combined output set and its centroid. The end sets reach past 0 and 100. */
+function Output({ strengths, output, name }) {
+  const points = Array.from({ length: 151 }, (_, i) => {
+    const z = i - 25;
+    return `${z} ${52 - 46 * strengths.reduce((sum, s, k) => sum + s * triangle(z, CENTRES[k]), 0)}`;
+  });
   return (
-    <section className="panel robust">
-      <h2>Does the result hold up?</h2>
-      <p className="about">Your scores, re-ranked under all {s.total} possible importance settings. {summary}</p>
-      <svg className="cells" viewBox="0 0 25 25" role="img" aria-label={summary}>
-        {s.margins.map((m, i) => (
-          <rect key={i} x={(i % 25) + 0.08} y={Math.floor(i / 25) + 0.08} width=".84" height=".84" rx=".18"
-            className={m === 0 ? "even" : m > 0 ? "slot-a" : "slot-b"}
-            fillOpacity={m === 0 ? 1 : 0.25 + 0.75 * (Math.abs(m) / peak)} />
-        ))}
-      </svg>
-      <p className="about caption">Each cell is one setting. Rows vary Relevance and Accuracy, columns vary Completeness and Clarity. Brighter means a bigger lead.</p>
-      <ul className="key">
-        <li className="slot-a"><i className="dot" />{a.name}: {s.wins[a.key]}</li>
-        <li className="slot-b"><i className="dot" />{b.name}: {s.wins[b.key]}</li>
-        <li><i className="dot" />Tie: {s.ties}</li>
-      </ul>
-    </section>
+    <svg className="output" viewBox="-25 0 150 68" role="img" aria-label={`Combined output set for ${name.toLowerCase()}, centroid ${output.toFixed(1)}`}>
+      {CENTRES.map((c) => <path key={c} className="set" d={`M${c - 25} 52L${c} 6L${c + 25} 52`} />)}
+      <path className="area" d={`M-25 52L${points.join("L")}L125 52Z`} />
+      <line className="base" x1="-25" x2="125" y1="52" y2="52" />
+      <line className="centroid" x1={output} x2={output} y1="1" y2="52" />
+      {[0, 50, 100].map((t) => <text key={t} x={t} y="64">{t}</text>)}
+    </svg>
   );
 }
 
-const list = (names) => new Intl.ListFormat("en").format(names.map((n) => n.toLowerCase()));
+function Checks({ models, results }) {
+  const [main, ...others] = results.methods;
+  const name = (w) => (w === null ? "Tie" : models[w].name);
+  const agree = others.filter((m) => m.winner === main.winner).length;
+  const { wins, ties, total } = results.stability;
+  const part = (n) => `${((100 * n) / total).toFixed(1)}%`;
+  return (
+    <div className="evidence">
+      <section className="panel">
+        <h2>Do other methods agree?</h2>
+        <p className="about">{agree} of {others.length} other methods reach the same result from the same scores. Only the first row decides.</p>
+        <div className="table"><table>
+          <thead><tr><th scope="col">Method</th>{models.map((m) => <th key={m.key} scope="col" className={`slot-${m.slot}`}>{m.name}</th>)}<th scope="col">Winner</th></tr></thead>
+          <tbody>{results.methods.map((m) => (
+            <tr key={m.id}>
+              <th scope="row">{m.name}</th>
+              {m.values.map((v, k) => <td key={k}>{v.toFixed(1)}</td>)}
+              <td className={m.winner === null ? "" : `winner slot-${models[m.winner].slot}`}>{name(m.winner)}</td>
+            </tr>
+          ))}</tbody>
+        </table></div>
+        <p className="about">Scales differ between methods, so compare across a row, not down a column.</p>
+      </section>
+      <section className="panel">
+        <h2>What if the scores are slightly off?</h2>
+        <p className="about">Every score is moved one point down, left alone, or moved one point up. That makes {total.toLocaleString("en")} combinations.</p>
+        <div className="shares" role="img" aria-label={`${models[0].name} wins ${wins[0]}, ${models[1].name} wins ${wins[1]}, ${ties} ties`}>
+          <i className={`slot-${models[0].slot}`} style={{ flexGrow: wins[0] }} /><i style={{ flexGrow: ties }} /><i className={`slot-${models[1].slot}`} style={{ flexGrow: wins[1] }} />
+        </div>
+        <ul className="share-list">
+          {models.map((m, k) => <li key={m.key} className={`slot-${m.slot}`}><i className="dot" />{m.name} wins<b>{part(wins[k])}</b></li>)}
+          <li><i className="dot" />Tie<b>{part(ties)}</b></li>
+        </ul>
+      </section>
+    </div>
+  );
+}
 
-function FinalVerdict({ a, b, results }) {
-  const { scores, sensitivity } = results;
-  const gap = scores[a.key].cc - scores[b.key].cc;
-  const size = Math.abs(gap);
-  const tie = size < 0.00005;
-  const [win, lose] = gap >= 0 ? [a, b] : [b, a];
+function FinalVerdict({ system, models, results }) {
+  const { winner, answers, stability, methods } = results;
+  const tie = winner === null;
+  const win = answers[winner ?? 0];
+  const lose = answers[1 - (winner ?? 0)];
+  const stage = (r, id) => r.stages[id].output;
+  const share = stability.wins[winner ?? 0] / stability.total;
+  const average = methods.find((m) => m.id === "average");
 
-  const diffs = NAMES.map((name) => ({
-    name,
-    diff: centroid(scores[win.key].weighted_tfns[name]) - centroid(scores[lose.key].weighted_tfns[name]),
-  }));
-  const ahead = diffs.filter((d) => d.diff > 0.0005).sort((x, y) => y.diff - x.diff).map((d) => d.name);
-  const behind = diffs.filter((d) => d.diff < -0.0005).sort((x, y) => x.diff - y.diff).map((d) => d.name);
-
-  let title = `${win.name} wins`;
-  if (tie) title = "It’s a tie";
-  else if (size < 0.05) title = `${win.name} wins, but only just`;
-  else if (size >= 0.15) title = `${win.name} wins clearly`;
-
-  let reason;
-  if (!ahead.length && !behind.length) reason = "Both answers scored the same on every criterion.";
-  else if (tie) reason = `${a.name} and ${b.name} are strong on different criteria, and the differences cancel out.`;
-  else {
-    reason = `It scored higher on ${list(ahead)}.`;
-    reason += behind.length ? ` ${lose.name} was better on ${list(behind)}, but not by enough to change the result.` : ` ${lose.name} didn’t score higher on anything.`;
+  let reason = "Both answers end at the same quality, so neither one is better by these rules.";
+  if (!tie) {
+    const lead = ["substance", "delivery"].map((id) => ({ id, gap: stage(win, id) - stage(lose, id) })).sort((p, q) => q.gap - p.gap);
+    const say = ({ id }) => `${id} (${stage(win, id).toFixed(0)} against ${stage(lose, id).toFixed(0)})`;
+    reason = `It won on ${say(lead[0])}`;
+    if (lead[1].gap > 0.5) reason += ` and on ${say(lead[1])}.`;
+    else if (lead[1].gap < -0.5) reason += `, which outweighed a weaker ${say(lead[1])}.`;
+    else reason += ".";
   }
-
-  const wins = sensitivity.wins[win.key];
-  const share = wins / sensitivity.total;
-  let trust = "It depends on which criteria you care about most, so explain why you chose these importance settings.";
-  if (share === 1) trust = "The winner stays the same whatever importance you give each criterion.";
-  else if (share >= 0.8) trust = "The winner rarely changes when the importance settings do.";
+  let trust = "Small scoring changes can flip this, so treat it as a close call.";
+  if (share >= 0.999) trust = "No one-point scoring error changes the winner.";
+  else if (share >= 0.85) trust = "The winner rarely changes when scores are one point off.";
 
   return (
-    <section id="final-verdict" className={`panel final-verdict ${tie ? "" : `slot-${win.slot}`}`}>
+    <section id="final-verdict" className={`panel final-verdict ${tie ? "" : `slot-${models[winner].slot}`}`}>
       <div className="final-main">
         <h2>Final verdict</h2>
-        <p className="final-title">{title}</p>
+        <p className="final-title">{tie ? "It’s a tie" : `${models[winner].name} gave the better answer`}</p>
         <p className="final-reason">{reason}</p>
-        <p className="about">Based on your scores for this one question, not on how good each model is overall.</p>
+        {!tie && average.winner !== null && average.winner !== winner && (
+          <p className="final-reason">A simple average would have picked {models[average.winner].name}. The rules judge the scores together instead of averaging them.</p>
+        )}
+        {!tie && <p className="final-rule">{ruleText(system.stages.quality, win.stages.quality.fired[0], system.terms)}</p>}
+        <p className="about">Based on this one question, not on how good each chatbot is overall.</p>
       </div>
       <dl>
         <div>
-          <dt>Closeness to the ideal</dt>
-          <dd>{scores[win.key].cc.toFixed(3)} <span>vs {scores[lose.key].cc.toFixed(3)}</span></dd>
-          <p>{tie ? "There is no gap between them." : `A lead of ${size.toFixed(3)} on a scale from 0 to 1.`}</p>
+          <dt>Quality out of 100</dt>
+          <dd>{win.quality.toFixed(1)} <span>vs {lose.quality.toFixed(1)}</span></dd>
+          <p>In fuzzy terms: {inWords(win.terms)}.</p>
         </div>
         {!tie && (
           <div>
-            <dt>Importance settings won</dt>
-            <dd>{wins} <span>of {sensitivity.total}</span></dd>
+            <dt>Still wins if scores are one point off</dt>
+            <dd>{(100 * share).toFixed(1)}%</dd>
             <p>{trust}</p>
           </div>
         )}
       </dl>
-    </section>
-  );
-}
-
-const tfn = (t) => `(${[t.l, t.m, t.u].map((v) => v.toFixed(3)).join(", ")})`;
-
-function Method({ models, results }) {
-  const { scores, weights, explanation } = results;
-  const heads = models.map((m) => <th key={m.key} scope="col" className={`slot-${m.slot}`}>{m.name}</th>);
-  return (
-    <section className="panel method">
-      <h2>The calculation, step by step</h2>
-      <p className="about">Fuzzy TOPSIS, adapted from Chen (2000), with the numbers behind the current result.</p>
-      <ol>
-        <li>
-          <h3>Turn each rating into a triangular fuzzy number</h3>
-          <p>A rating r becomes (max(0, x − 0.25), x, min(1, x + 0.25)), where x = (r − 1) ÷ 4.</p>
-          <div className="table"><table>
-            <thead><tr><th scope="col">Criterion</th>{heads}</tr></thead>
-            <tbody>{explanation.criterion_breakdown.map((row) => (
-              <tr key={row.criterion}>
-                <th scope="row">{row.criterion}</th>
-                {models.map((m) => <td key={m.key}>{LABELS[row.scores[m.key].rating]} <span>{tfn(scores[m.key].raw_tfns[row.criterion])}</span></td>)}
-              </tr>
-            ))}</tbody>
-          </table></div>
-        </li>
-        <li>
-          <h3>Weight each criterion by its importance</h3>
-          <p>Each importance score is divided by the total, so the weights add up to 1. Every fuzzy number is then multiplied by its weight.</p>
-          <div className="table"><table>
-            <thead><tr><th scope="col">Criterion</th><th scope="col">Weight</th>{heads}</tr></thead>
-            <tbody>{NAMES.map((n) => (
-              <tr key={n}><th scope="row">{n}</th><td>{weights[n].toFixed(3)}</td>{models.map((m) => <td key={m.key}>{tfn(scores[m.key].weighted_tfns[n])}</td>)}</tr>
-            ))}</tbody>
-          </table></div>
-        </li>
-        <li>
-          <h3>Measure the distance to the ideal and the worst case</h3>
-          <p>The ideal (FPIS) earns the full weight on every criterion and the worst case (FNIS) earns 0. Vertex distances are added across the criteria.</p>
-          <div className="table"><table>
-            <thead><tr><th scope="col">Distance</th>{heads}</tr></thead>
-            <tbody>
-              <tr><th scope="row">To the ideal, d⁺</th>{models.map((m) => <td key={m.key}>{scores[m.key].d_plus.toFixed(4)}</td>)}</tr>
-              <tr><th scope="row">From the worst, d⁻</th>{models.map((m) => <td key={m.key}>{scores[m.key].d_minus.toFixed(4)}</td>)}</tr>
-            </tbody>
-          </table></div>
-        </li>
-        <li>
-          <h3>Rank by closeness coefficient</h3>
-          <p>CC = d⁻ ÷ (d⁻ + d⁺). The higher value ranks first.</p>
-          <div className="final">
-            {models.map((m) => {
-              const s = scores[m.key];
-              return (
-                <p key={m.key} className={`slot-${m.slot}`}>
-                  <span>{m.name}</span>
-                  {s.d_minus.toFixed(4)} ÷ ({s.d_minus.toFixed(4)} + {s.d_plus.toFixed(4)}) = <b>{s.cc.toFixed(4)}</b>
-                </p>
-              );
-            })}
-          </div>
-        </li>
-      </ol>
     </section>
   );
 }

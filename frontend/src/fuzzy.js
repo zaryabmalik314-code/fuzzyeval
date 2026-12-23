@@ -1,13 +1,12 @@
-// Same mapping as rating_to_tfn in backend/fuzzy_engine.py
-export function ratingToTfn(rating) {
-  const m = (rating - 1) / 4;
-  return { l: Math.max(0, m - 0.25), m, u: Math.min(1, m + 0.25) };
-}
+// Same five triangular sets as backend/inference.py, for drawing only. The server decides.
+export const CENTRES = [0, 25, 50, 75, 100];
 
-export function membership(x, l, m, u) {
-  if (x < l || x > u) return 0;
-  if (x <= m) return m === l ? 1 : (x - l) / (m - l);
-  return u === m ? 1 : (u - x) / (u - m);
-}
+export const triangle = (x, centre) => Math.max(0, 1 - Math.abs(x - centre) / 25);
 
-export const centroid = ({ l, m, u }) => (l + m + u) / 3;
+/** The terms a value (0-100) belongs to, strongest first. */
+export const describe = (x, terms) =>
+  CENTRES.map((c, i) => ({ term: terms[i], degree: triangle(x, c) }))
+    .filter((t) => t.degree > 0.005)
+    .sort((p, q) => q.degree - p.degree);
+
+export const inWords = (list) => list.map((t) => `${t.term} ${t.degree.toFixed(2)}`).join(", ");

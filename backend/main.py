@@ -2,7 +2,9 @@
 FuzzyEval API — FastAPI backend
 ================================
 POST /api/query     → send prompt to Groq + Gemini, get both responses
-POST /api/evaluate  → rate both responses, run fuzzy TOPSIS, get ranking
+POST /api/judge     → two AI judges score both answers blind, 0–10 per criterion
+POST /api/evaluate  → fuzzy inference on the scores, winner and every step
+GET  /api/system    → terms, rules and decision surface of the fuzzy system
 GET  /api/keys      → which providers have a key saved on the server
 GET  /api/health    → health check
 """
@@ -11,14 +13,17 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 import os
 import time
 from collections import deque
 from pathlib import Path
+from typing import Annotated
 
+from fuzzy_engine import closeness
+from inference import CRITERIA, TIE, describe_system, evaluate_answer, quality, stability
+from judges import judge_answers
 from llm_clients import query_both
-from fuzzy_engine import fuzzy_topsis, LINGUISTIC_LABELS
 
 load_dotenv(Path(__file__).parent.parent / ".env")
 
@@ -49,15 +54,26 @@ class QueryResponse(BaseModel):
     prompt: str
     responses: list[dict]  # [{model_name, provider, response_text, model_id, error}]
 
-class EvaluateRequest(BaseModel):
-    ratings: dict[str, list[int]]  # {model_name: [r1, r2, r3, r4]} each 1–5
-    criteria_weights: list[int]    # importance of each criterion, 1–5
-    criteria_names: list[str] = ["Relevance", "Accuracy", "Completeness", "Clarity"]
+class JudgeRequest(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=5000)
+    answers: list[str] = Field(..., min_length=2, max_length=2)
+    groq_api_key: str = ""
+    gemini_api_key: str = ""
 
-class ConfigResponse(BaseModel):
-    criteria: list[dict]
-    linguistic_scale: dict[int, str]
-    models: dict
+    @field_validator("answers")
+    @classmethod
+    def reasonable_length(cls, answers):
+        if any(not a.strip() or len(a) > 40000 for a in answers):
+            raise ValueError("Each answer needs 1 to 40,000 characters")
+        return answers
+
+
+Score = Annotated[float, Field(ge=0, le=10, allow_inf_nan=False)]
+
+
+class EvaluateRequest(BaseModel):
+    # One list per answer: relevance, accuracy, completeness, clarity.
+    scores: Annotated[list[Annotated[list[Score], Field(min_length=4, max_length=4)]], Field(min_length=2, max_length=2)]
 
 
 # ── Server keys ───────────────────────────────────────────────────
@@ -67,8 +83,9 @@ def server_key(provider: str) -> str:
 
 
 # The site is public, so limit how fast visitors can spend the server's keys.
-VISITOR_LIMIT, VISITOR_WINDOW = 20, 10 * 60
-DAILY_LIMIT, DAY = 300, 24 * 60 * 60
+# One evaluation uses two: one to answer, one to judge.
+VISITOR_LIMIT, VISITOR_WINDOW = 40, 10 * 60
+DAILY_LIMIT, DAY = 600, 24 * 60 * 60
 _recent: dict[str, deque] = {}
 
 
@@ -94,6 +111,17 @@ def check_limit(request: Request) -> None:
     _recent["all"].append(now)
 
 
+def pick_keys(req, request: Request) -> tuple[str, str]:
+    """The visitor's own keys if given, otherwise the server's, which are rate limited."""
+    own = req.groq_api_key.strip(), req.gemini_api_key.strip()
+    keys = own[0] or server_key("groq"), own[1] or server_key("gemini")
+    if not all(keys):
+        raise HTTPException(400, "Add your API keys first.")
+    if not all(own):
+        check_limit(request)
+    return keys
+
+
 # ── Routes ────────────────────────────────────────────────────────
 
 @app.get("/api/health")
@@ -107,43 +135,16 @@ async def saved_keys():
     return {provider: bool(server_key(provider)) for provider in ("groq", "gemini")}
 
 
-@app.get("/api/config")
-async def get_config():
-    """Return default criteria, scale, and available models."""
-    return {
-        "criteria": [
-            {"name": "Relevance", "description": "How well the response addresses the prompt"},
-            {"name": "Accuracy", "description": "Factual correctness of the response"},
-            {"name": "Completeness", "description": "How thoroughly the response covers the topic"},
-            {"name": "Clarity", "description": "How clear and well-structured the response is"},
-        ],
-        "linguistic_scale": LINGUISTIC_LABELS,
-        "models": {
-            "groq": [
-                {"id": "llama-3.1-70b-versatile", "name": "Llama 3.1 70B"},
-                {"id": "llama-3.1-8b-instant", "name": "Llama 3.1 8B"},
-                {"id": "mixtral-8x7b-32768", "name": "Mixtral 8x7B"},
-                {"id": "gemma2-9b-it", "name": "Gemma 2 9B"},
-            ],
-            "gemini": [
-                {"id": "gemini-1.5-flash", "name": "Gemini 1.5 Flash"},
-                {"id": "gemini-1.5-pro", "name": "Gemini 1.5 Pro"},
-                {"id": "gemini-2.0-flash", "name": "Gemini 2.0 Flash"},
-            ],
-        },
-    }
+@app.get("/api/system")
+def get_system():
+    """The fixed parts of the fuzzy system."""
+    return {"criteria": CRITERIA, **describe_system()}
 
 
 @app.post("/api/query")
 async def query_models(req: QueryRequest, request: Request):
     """Send prompt to both LLMs and return their responses."""
-    groq_key = req.groq_api_key.strip() or server_key("groq")
-    gemini_key = req.gemini_api_key.strip() or server_key("gemini")
-    if not groq_key or not gemini_key:
-        raise HTTPException(400, "Add your API keys first.")
-    if not (req.groq_api_key.strip() and req.gemini_api_key.strip()):
-        check_limit(request)
-
+    groq_key, gemini_key = pick_keys(req, request)
     responses = await query_both(
         prompt=req.prompt,
         groq_key=groq_key,
@@ -167,37 +168,45 @@ async def query_models(req: QueryRequest, request: Request):
     }
 
 
-@app.post("/api/evaluate")
-async def evaluate(req: EvaluateRequest):
-    """Run fuzzy TOPSIS evaluation on rated responses."""
-    # Validate
-    n_criteria = len(req.criteria_names)
-    for model, rats in req.ratings.items():
-        if len(rats) != n_criteria:
-            raise HTTPException(
-                status_code=400,
-                detail=f"{model} has {len(rats)} ratings, expected {n_criteria}",
-            )
-        for r in rats:
-            if not (1 <= r <= 5):
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Rating must be 1–5, got {r} for {model}",
-                )
-
-    if len(req.criteria_weights) != n_criteria:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Expected {n_criteria} weights, got {len(req.criteria_weights)}",
-        )
-
-    result = fuzzy_topsis(
-        ratings=req.ratings,
-        criteria_weights=req.criteria_weights,
-        criteria_names=req.criteria_names,
-    )
-
+@app.post("/api/judge")
+async def judge(req: JudgeRequest, request: Request):
+    """Two AI judges score both answers without knowing who wrote them."""
+    groq_key, gemini_key = pick_keys(req, request)
+    result = await judge_answers(req.prompt, req.answers, groq_key, gemini_key)
+    if not result["judges"]:
+        raise HTTPException(502, "The AI judges didn’t return usable scores.")
     return result
+
+
+# The first method decides. The others only cross-check it.
+METHODS = [
+    ("additive", "Additive (this system)", lambda s: quality(s, "additive")),
+    ("maxproduct", "Mamdani, max–product", lambda s: quality(s, "maxproduct")),
+    ("minmax", "Mamdani, max–min", lambda s: quality(s, "minmax")),
+    ("topsis", "Fuzzy TOPSIS", lambda s: 100 * closeness(s)),
+    ("average", "Simple average (not fuzzy)", lambda s: 10 * sum(s) / len(s)),
+]
+
+
+def pick(a: float, b: float) -> int | None:
+    """0 or 1 for the better answer, None for a tie."""
+    return None if abs(a - b) <= TIE else (0 if a > b else 1)
+
+
+@app.post("/api/evaluate")
+def evaluate(req: EvaluateRequest):
+    """Fuzzy inference on both answers, with every step."""
+    a, b = req.scores
+    methods = []
+    for method_id, name, run in METHODS:
+        values = [run(a), run(b)]
+        methods.append({"id": method_id, "name": name, "values": values, "winner": pick(*values)})
+    return {
+        "answers": [evaluate_answer(a), evaluate_answer(b)],
+        "winner": methods[0]["winner"],
+        "methods": methods,
+        "stability": stability(a, b),
+    }
 
 
 # ── Serve frontend build (production) ─────────────────────────────

@@ -5,8 +5,6 @@ export const CRITERIA = [
   { name: "Clarity", desc: "Is it easy to follow?" },
 ];
 
-export const LABELS = { 1: "Very poor", 2: "Poor", 3: "Fair", 4: "Good", 5: "Very good" };
-
 export const GROQ_MODELS = [
   { id: "openai/gpt-oss-120b", name: "GPT-OSS 120B" },
   { id: "openai/gpt-oss-20b", name: "GPT-OSS 20B" },

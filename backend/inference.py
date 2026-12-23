@@ -15,10 +15,10 @@ defuzzification = centroid. This is Kosko's additive fuzzy system. That family i
 proven universal approximator: with enough rules it can fit any continuous function
 on a bounded range (Kosko 1994, "Fuzzy systems as universal approximators").
 
-Why sum and not the classic max? Max keeps only the strongest rule for each
-conclusion. In 6,000 random half-point changes, 48% changed nothing under max and
-26% under sum. With min operators a better score could even lower the result
-slightly. The two classic Mamdani versions still run as a cross-check.
+Why sum and not the classic max? With these rules, both classic Mamdani versions
+sometimes lower the result slightly when a score goes up (by up to 0.8 points per
+stage with product, 1.1 with min). With sum that never happened in any test.
+Both still run as a cross-check.
 
 Because the output sets have equal areas and the strengths add up to 1, the
 centroid here equals a zero-order Sugeno weighted average.
@@ -32,25 +32,29 @@ TERMS = ["Very poor", "Poor", "Fair", "Good", "Very good"]
 CENTRES = [0.0, 25.0, 50.0, 75.0, 100.0]
 HALF_WIDTH = 25.0
 
+# Conclusions use nine grades, twice as fine as the inputs. With only five, two
+# strong answers with different scores often ended on exactly the same quality.
+GRADES = ["Very poor", "Poor minus", "Poor", "Fair minus", "Fair", "Fair plus", "Good", "Good plus", "Very good"]
+GRADE_CENTRES = [12.5 * i for i in range(9)]
+GRADE_WIDTH = 12.5
+
 # The two end sets are full triangles that reach past 0 and 100. With half
 # triangles a centroid could never reach either end of the scale.
 STEP = 0.5
-UNIVERSE = [-25 + STEP * i for i in range(int(150 / STEP) + 1)]
+UNIVERSE = [-12.5 + STEP * i for i in range(int(125 / STEP) + 1)]
 
-# Neighbouring rules can share a conclusion, so some small score changes have no effect.
-# Each table is [first input term][second input term] -> output term.
-# 0 = Very poor ... 4 = Very good.
+# Each table is [first input term][second input term] -> grade, 0 = Very poor ... 8 = Very good.
 STAGES = {
     "substance": {
         "name": "Substance",
         "inputs": ["Relevance", "Accuracy"],
-        "why": "A wrong answer can’t be rescued by being on topic, so with very poor accuracy this stage can’t get past Poor.",
+        "why": "Accuracy sets the ceiling. If it’s only good, perfect relevance can’t lift substance above Good.",
         "rules": [
-            [0, 0, 0, 1, 1],
-            [0, 1, 1, 2, 2],
-            [0, 1, 2, 2, 3],
-            [0, 1, 2, 3, 4],
-            [1, 2, 3, 4, 4],
+            [0, 0, 1, 2, 2],
+            [0, 2, 2, 3, 4],
+            [0, 2, 4, 5, 6],
+            [1, 2, 4, 6, 7],
+            [1, 3, 5, 6, 8],
         ],
     },
     "delivery": {
@@ -58,23 +62,23 @@ STAGES = {
         "inputs": ["Completeness", "Clarity"],
         "why": "Here one strength can partly make up for a weakness in the other.",
         "rules": [
-            [0, 0, 1, 1, 2],
-            [0, 1, 1, 2, 2],
-            [1, 1, 2, 3, 3],
-            [1, 2, 3, 3, 4],
-            [2, 2, 3, 4, 4],
+            [0, 0, 1, 2, 3],
+            [0, 2, 3, 4, 5],
+            [2, 3, 4, 5, 6],
+            [3, 4, 5, 6, 7],
+            [4, 5, 6, 7, 8],
         ],
     },
     "quality": {
         "name": "Quality",
         "inputs": ["Substance", "Delivery"],
-        "why": "Substance counts for more: a well-presented answer with poor substance is still a poor answer.",
+        "why": "Substance sets the ceiling. If it’s poor, perfect delivery can’t lift quality above Poor.",
         "rules": [
-            [0, 0, 0, 0, 1],
-            [0, 1, 1, 1, 1],
-            [1, 1, 2, 2, 3],
-            [1, 2, 3, 3, 4],
-            [2, 3, 3, 4, 4],
+            [0, 0, 0, 1, 1],
+            [1, 2, 2, 2, 2],
+            [2, 3, 4, 5, 5],
+            [3, 4, 5, 6, 6],
+            [4, 5, 6, 7, 8],
         ],
     },
 }
@@ -88,7 +92,7 @@ def fuzzify(x: float) -> list[float]:
 
 
 # Membership of every sample point in every output term, worked out once.
-_SHAPES = [[max(0.0, 1 - abs(z - c) / HALF_WIDTH) for z in UNIVERSE] for c in CENTRES]
+_SHAPES = [[max(0.0, 1 - abs(z - c) / GRADE_WIDTH) for z in UNIVERSE] for c in GRADE_CENTRES]
 
 
 METHODS = {
@@ -124,7 +128,7 @@ def infer(stage: str, x: float, y: float, method: str = "additive") -> dict:
 
     # Combine the rules that share a conclusion.
     join = sum if METHODS[method][1] == "sum" else (lambda values: max(values, default=0.0))
-    strengths = [join(r["strength"] for r in fired if r["then"] == k) for k in range(5)]
+    strengths = [join(r["strength"] for r in fired if r["then"] == k) for k in range(len(GRADES))]
     output = defuzzify(strengths, method)
 
     return {
@@ -194,6 +198,7 @@ def describe_system() -> dict:
     axis = [100 * i / (SURFACE_SIZE - 1) for i in range(SURFACE_SIZE)]
     return {
         "terms": TERMS,
+        "grades": GRADES,
         "stages": STAGES,
         "surface": [[round(_output("quality", s, d, "additive"), 2) for s in axis] for d in axis],
     }

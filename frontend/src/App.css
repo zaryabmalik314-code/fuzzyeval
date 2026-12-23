@@ -156,7 +156,7 @@ legend span { display: block; font: 400 1rem/1.4 "Inter Variable", sans-serif; c
 .output .area { fill: color-mix(in srgb, var(--slot) 50%, transparent); stroke: var(--slot); stroke-width: 1.2; }
 .output .base { stroke: #5c6a88; stroke-width: .7; }
 .output .centroid { stroke: #fff; stroke-width: 1.3; stroke-dasharray: 3 2; }
-.output text { fill: var(--soft); font-size: 8px; text-anchor: middle; }
+.output text { fill: var(--soft); font-size: 7px; text-anchor: middle; }
 .strongest { margin-top: 8px; font-weight: 550; }
 
 /* Checks */

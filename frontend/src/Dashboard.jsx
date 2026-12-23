@@ -3,10 +3,11 @@ import { LoaderCircle } from "lucide-react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { CRITERIA } from "./config";
-import { CENTRES, describe, inWords, triangle } from "./fuzzy";
+import { CENTRES, GRADE_CENTRES, describe, inWords, triangle } from "./fuzzy";
 
 const Surface = lazy(() => import("./Surface"));
 const SHORT = ["VP", "P", "F", "G", "VG"];
+const GRADE_SHORT = ["VP", "P−", "P", "F−", "F", "F+", "G", "G+", "VG"];
 const STAGE_ORDER = ["substance", "delivery", "quality"];
 
 export function Answers({ models }) {
@@ -57,6 +58,10 @@ function Overview({ system, models, scores, results, judging, isSample, onStopJu
 
   let title = left === 8 ? "Now score the answers" : `${left} ${left === 1 ? "score" : "scores"} to go`;
   let detail = "Set all 8 sliders and the fuzzy system picks the winner.";
+  if (left === 0) {
+    title = "Working out the winner";
+    detail = "All 8 scores are in.";
+  }
   if (working) {
     title = "Two AI judges are scoring";
     detail = "Each one scores both answers without knowing who wrote them. You can change any score afterwards.";
@@ -160,8 +165,8 @@ function Scoring({ system, models, scores, judging, onRate, onRestore }) {
   );
 }
 
-const ruleText = (stage, r, terms) =>
-  `IF ${stage.inputs[0].toLowerCase()} is ${terms[r.first]} AND ${stage.inputs[1].toLowerCase()} is ${terms[r.second]} THEN ${stage.name.toLowerCase()} is ${terms[r.then]}`;
+const ruleText = (stage, r, { terms, grades }) =>
+  `IF ${stage.inputs[0].toLowerCase()} is ${terms[r.first]} AND ${stage.inputs[1].toLowerCase()} is ${terms[r.second]} THEN ${stage.name.toLowerCase()} is ${grades[r.then]}`;
 
 function Inference({ system, models, results }) {
   const [chosen, setChosen] = useState(null);
@@ -182,14 +187,15 @@ function Inference({ system, models, results }) {
         </div>
       </div>
       <div className="stages">
-        {STAGE_ORDER.map((id) => <Stage key={id} stage={system.stages[id]} run={answer.stages[id]} terms={system.terms} />)}
+        {STAGE_ORDER.map((id) => <Stage key={id} stage={system.stages[id]} run={answer.stages[id]} system={system} />)}
       </div>
-      <p className="about">{system.terms.map((t, i) => `${SHORT[i]} = ${t}`).join(", ")}. AND multiplies the two memberships, fired rules add up, and the dashed line is the centroid. This is an additive fuzzy system (Kosko), a family proven to be universal approximators.</p>
+      <p className="about">{system.terms.map((t, i) => `${SHORT[i]} = ${t}`).join(", ")}. Plus and minus are the half steps between them. AND multiplies the two memberships, fired rules add up, and the dashed line is the centroid. This is an additive fuzzy system (Kosko), a family proven to be universal approximators.</p>
     </section>
   );
 }
 
-function Stage({ stage, run, terms }) {
+function Stage({ stage, run, system }) {
+  const { terms } = system;
   const strength = (i, j) => run.fired.find((r) => r.first === i && r.second === j)?.strength;
   return (
     <div className="stage">
@@ -204,8 +210,8 @@ function Stage({ stage, run, terms }) {
               {stage.rules[i].map((then, j) => {
                 const s = strength(i, j);
                 return (
-                  <td key={j} className={s ? "fired" : ""} style={{ "--level": then, "--strength": s ?? 0 }} title={ruleText(stage, { first: i, second: j, then }, terms)}>
-                    {SHORT[then]}{s && <span>{s.toFixed(2)}</span>}
+                  <td key={j} className={s ? "fired" : ""} style={{ "--level": then / 2, "--strength": s ?? 0 }} title={ruleText(stage, { first: i, second: j, then }, system)}>
+                    {GRADE_SHORT[then]}{s && <span>{s.toFixed(2)}</span>}
                   </td>
                 );
               })}
@@ -214,7 +220,7 @@ function Stage({ stage, run, terms }) {
         </tbody>
       </table>
       <Output strengths={run.strengths} output={run.output} name={stage.name} />
-      <p className="strongest">Strongest rule: {ruleText(stage, run.fired[0], terms)}.</p>
+      <p className="strongest">Strongest rule: {ruleText(stage, run.fired[0], system)}.</p>
       <p className="about">{stage.why}</p>
     </div>
   );
@@ -222,17 +228,17 @@ function Stage({ stage, run, terms }) {
 
 /** The combined output set and its centroid. The end sets reach past 0 and 100. */
 function Output({ strengths, output, name }) {
-  const points = Array.from({ length: 151 }, (_, i) => {
-    const z = i - 25;
-    return `${z} ${52 - 46 * strengths.reduce((sum, s, k) => sum + s * triangle(z, CENTRES[k]), 0)}`;
+  const points = Array.from({ length: 251 }, (_, i) => {
+    const z = i / 2 - 12.5;
+    return `${z} ${52 - 46 * strengths.reduce((sum, s, k) => sum + s * triangle(z, GRADE_CENTRES[k], 12.5), 0)}`;
   });
   return (
-    <svg className="output" viewBox="-25 0 150 68" role="img" aria-label={`Combined output set for ${name.toLowerCase()}, centroid ${output.toFixed(1)}`}>
-      {CENTRES.map((c) => <path key={c} className="set" d={`M${c - 25} 52L${c} 6L${c + 25} 52`} />)}
-      <path className="area" d={`M-25 52L${points.join("L")}L125 52Z`} />
-      <line className="base" x1="-25" x2="125" y1="52" y2="52" />
+    <svg className="output" viewBox="-12.5 0 125 62" role="img" aria-label={`Combined output set for ${name.toLowerCase()}, centroid ${output.toFixed(1)}`}>
+      {GRADE_CENTRES.map((c) => <path key={c} className="set" d={`M${c - 12.5} 52L${c} 6L${c + 12.5} 52`} />)}
+      <path className="area" d={`M-12.5 52L${points.join("L")}L112.5 52Z`} />
+      <line className="base" x1="-12.5" x2="112.5" y1="52" y2="52" />
       <line className="centroid" x1={output} x2={output} y1="1" y2="52" />
-      {[0, 50, 100].map((t) => <text key={t} x={t} y="64">{t}</text>)}
+      {[0, 50, 100].map((t) => <text key={t} x={t} y="61">{t}</text>)}
     </svg>
   );
 }
@@ -306,7 +312,7 @@ function FinalVerdict({ system, models, results }) {
         {!tie && average.winner !== null && average.winner !== winner && (
           <p className="final-reason">A simple average would have picked {models[average.winner].name}. The rules judge the scores together instead of averaging them.</p>
         )}
-        {!tie && <p className="final-rule">{ruleText(system.stages.quality, win.stages.quality.fired[0], system.terms)}</p>}
+        {!tie && <p className="final-rule">{ruleText(system.stages.quality, win.stages.quality.fired[0], system)}</p>}
         <p className="about">Based on this one question, not on how good each chatbot is overall.</p>
       </div>
       <dl>

@@ -68,10 +68,10 @@ STAGES = {
     "quality": {
         "name": "Quality",
         "inputs": ["Substance", "Delivery"],
-        "why": "Substance counts for more: a well-presented answer with very poor substance is still a bad answer.",
+        "why": "Substance counts for more: a well-presented answer with poor substance is still a poor answer.",
         "rules": [
             [0, 0, 0, 0, 1],
-            [0, 1, 1, 1, 2],
+            [0, 1, 1, 1, 1],
             [1, 1, 2, 2, 3],
             [1, 2, 3, 3, 4],
             [2, 3, 3, 4, 4],

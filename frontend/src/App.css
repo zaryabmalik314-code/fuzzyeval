@@ -82,7 +82,7 @@ option { background: var(--raised); color: var(--text); }
 .verdict { max-width: 62%; }
 .verdict h1 { font-size: clamp(1.7rem, 2.7vw, 2.6rem); font-weight: 650; letter-spacing: -.035em; }
 .verdict p { margin-top: 8px; max-width: 34em; color: #cfd9ee; }
-.verdict .sample { color: var(--soft); }
+.verdict .sample { max-width: 21em; color: var(--soft); }
 .scores { position: absolute; top: 22px; right: 24px; display: flex; gap: 30px; text-align: right; }
 .scores dt { display: flex; align-items: center; justify-content: flex-end; gap: 9px; font-weight: 550; }
 .scores dd { font: 650 clamp(2rem, 3.1vw, 3rem)/1.15 var(--display); letter-spacing: -.04em; color: var(--slot); font-variant-numeric: tabular-nums; text-shadow: 0 0 34px color-mix(in srgb, var(--slot) 55%, transparent); }
